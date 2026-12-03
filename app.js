@@ -943,11 +943,14 @@ function renderRoutines() {
     $("routine-list").innerHTML = `<div class="empty">Things you do every so often, like<br>"Clean fridge every month" or "Check water heater every year" ✨</div>`;
     return;
   }
-  const color = { overdue: "var(--anger)", soon: "var(--joy)", ok: "var(--disgust)" };
+  if (state.routines.some((r) => r.color == null)) {
+    state.routines.forEach((r) => colorIndex(state.routines, r));
+    save();
+  }
   $("routine-list").innerHTML = list.map(({ r, st }) => {
     const last = routineLast(r);
     return `
-      <div class="routine ${st.key} ${isRunning(r.id) ? "running" : ""}" data-id="${r.id}" style="--c:${color[st.key]}">
+      <div class="routine ${st.key} ${isRunning(r.id) ? "running" : ""}" data-id="${r.id}" style="--c:${GOAL_COLORS[colorIndex(state.routines, r)]}">
         <button class="orb" data-action="routine-done" aria-label="Done"></button>
         <div class="routine-body">
           <div class="routine-name">${escapeHtml(r.name)}</div>

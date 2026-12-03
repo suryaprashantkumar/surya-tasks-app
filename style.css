@@ -334,7 +334,8 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
 .routine-name { overflow-wrap: anywhere; }
 .routine-meta { font-size: 12px; color: var(--soft); margin-top: 1px; }
 .routine-due { font-weight: 700; color: var(--soft); }
-.routine.overdue .routine-due, .routine.soon .routine-due { color: var(--c); }
+.routine.overdue .routine-due { color: var(--anger); }
+.routine.soon .routine-due { color: var(--joy); }
 #routine-input {
   width: 100%; font: inherit; font-size: 16px; padding: 11px 14px;
   border: 1px solid var(--line); border-radius: 14px;
