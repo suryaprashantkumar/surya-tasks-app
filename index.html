@@ -30,6 +30,7 @@
 
     <nav class="tabs" role="tablist">
       <button role="tab" data-tab="tasks" class="tab active">Tasks</button>
+      <button role="tab" data-tab="habits" class="tab">Habits</button>
       <button role="tab" data-tab="done" class="tab">Completed</button>
       <button role="tab" data-tab="notes" class="tab">Notes</button>
       <button id="menu-button" class="menu-button" aria-label="Backup and export">⋯</button>
@@ -40,6 +41,13 @@
         <input id="add-input" type="text" placeholder="Add a task. &quot;Today - …&quot; goes to Today" enterkeyhint="done">
       </form>
       <div id="task-list"></div>
+    </section>
+
+    <section id="tab-habits" class="tab-panel" hidden>
+      <form id="habit-form" class="add-form" autocomplete="off">
+        <input id="habit-input" type="text" placeholder="Add a habit. &quot;Workout 4x&quot; = 4 times a week" enterkeyhint="done">
+      </form>
+      <div id="habit-list"></div>
     </section>
 
     <section id="tab-done" class="tab-panel" hidden>

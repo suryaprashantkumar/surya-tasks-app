@@ -249,4 +249,35 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .section-header.drop-into { background: color-mix(in srgb, var(--c) 22%, transparent); box-shadow: inset 0 0 0 1px var(--c); }
 body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
 
+/* Habits */
+.habit {
+  padding: 12px 10px 10px; margin-bottom: 8px; border-radius: 16px;
+  background: var(--card); border: 1px solid var(--card-line);
+}
+.habit.done { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 45%, transparent); }
+.habit-top { display: flex; align-items: center; gap: 10px; }
+.habit-name { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.habit-goal { flex: none; font-size: 12px; color: var(--soft); }
+.habit.done .habit-goal { color: var(--c); }
+.orb.filled { background: var(--c); box-shadow: 0 0 14px var(--c); }
+.week { display: flex; gap: 6px; margin: 10px 0 8px 34px; }
+.dot {
+  width: 28px; height: 28px; border-radius: 50%; font-size: 11px; font-weight: 700;
+  color: var(--soft); border: 1px solid var(--line);
+}
+.dot.on { background: color-mix(in srgb, var(--c) 75%, transparent); border-color: var(--c); color: #120f2a; }
+.dot.today { box-shadow: 0 0 0 2px color-mix(in srgb, var(--c) 50%, transparent); }
+.dot.future { opacity: .3; cursor: default; }
+.habit-stats { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-left: 34px; font-size: 12px; color: var(--soft); }
+.habit-ideas { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.idea { padding: 8px 14px; border-radius: 999px; background: var(--card); border: 1px solid var(--card-line); font-size: 14px; }
+#habit-input {
+  width: 100%; font: inherit; font-size: 16px; padding: 11px 14px;
+  border: 1px solid var(--line); border-radius: 14px;
+  background: rgba(255, 255, 255, .04); color: var(--text); outline: none;
+}
+#habit-input::placeholder { color: var(--soft); }
+#habit-input:focus { border-color: var(--joy); box-shadow: 0 0 0 3px rgba(255, 212, 59, .15); }
+@media (max-width: 420px) { .tab { padding: 7px 11px; } .tabs { justify-content: flex-start; } }
+
 [hidden] { display: none !important; }

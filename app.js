@@ -32,13 +32,17 @@ function defaultState() {
     notes: "",
     todayDay: dayKey(),
     collapsed: {},
+    habits: [],
   };
 }
 
 function loadState() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
-    if (saved && saved.version === 1) return saved;
+    if (saved && saved.version === 1) {
+      saved.habits ||= [];
+      return saved;
+    }
   } catch (_) {}
   return defaultState();
 }
@@ -237,6 +241,7 @@ function encouragement(seconds, running) {
 function render() {
   renderFocus();
   renderTasks();
+  renderHabits();
   renderDone();
   if (document.activeElement !== $("notes")) $("notes").value = state.notes;
 }
@@ -553,6 +558,158 @@ function sectionMenu(section) {
   ]);
 }
 
+// ---------- Habits ----------
+
+const WEEKDAYS = ["M", "T", "W", "T", "F", "S", "S"];
+const HABIT_IDEAS = [["Workout", 4], ["Self care", 7], ["Clean up", 7], ["Journal", 7]];
+const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+const mondayOf = (d) => addDays(d, -((d.getDay() + 6) % 7));
+const findHabit = (id) => state.habits.find((h) => h.id === id);
+let lastDeletedHabit = null;
+
+function habitColor(habit) {
+  let hash = 0;
+  for (const ch of habit.id) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+  return PALETTE[hash % PALETTE.length];
+}
+
+function habitStats(habit) {
+  const done = (d) => Boolean(habit.days[dayKey(d)]);
+  const keys = Object.keys(habit.days).sort();
+  const total = keys.length;
+  const today = parseDay(dayKey());
+  const thisMonday = mondayOf(today);
+  let weekCount = 0;
+  for (let i = 0; i < 7; i++) if (done(addDays(thisMonday, i))) weekCount++;
+  if (!total) return { total, current: 0, best: 0, unit: habit.perWeek === 7 ? "days" : "weeks", weekCount };
+
+  if (habit.perWeek === 7) {
+    let best = 0, run = 0, prev = null;
+    for (const key of keys) {
+      const d = parseDay(key);
+      run = prev && dayKey(addDays(prev, 1)) === key ? run + 1 : 1;
+      best = Math.max(best, run);
+      prev = d;
+    }
+    let current = 0;
+    for (let d = done(today) ? today : addDays(today, -1); done(d); d = addDays(d, -1)) current++;
+    return { total, current, best, unit: "days", weekCount };
+  }
+
+  const perWeek = {};
+  for (const key of keys) {
+    const w = dayKey(mondayOf(parseDay(key)));
+    perWeek[w] = (perWeek[w] || 0) + 1;
+  }
+  const hit = (monday) => (perWeek[dayKey(monday)] || 0) >= habit.perWeek;
+  let best = 0, run = 0;
+  for (let w = mondayOf(parseDay(keys[0])); w <= thisMonday; w = addDays(w, 7)) {
+    run = hit(w) ? run + 1 : 0;
+    best = Math.max(best, run);
+  }
+  let current = hit(thisMonday) ? 1 : 0;
+  for (let w = addDays(thisMonday, -7); hit(w); w = addDays(w, -7)) current++;
+  return { total, current, best, unit: "weeks", weekCount };
+}
+
+function renderHabits() {
+  if (!state.habits.length) {
+    $("habit-list").innerHTML = `
+      <div class="empty">Habits reset every day. Tap one to start:</div>
+      <div class="habit-ideas">${HABIT_IDEAS.map(([name, n]) =>
+        `<button class="idea" data-name="${name}" data-per="${n}">${name}${n < 7 ? ` · ${n}×/wk` : ""}</button>`).join("")}</div>`;
+    return;
+  }
+  const today = parseDay(dayKey());
+  const monday = mondayOf(today);
+  $("habit-list").innerHTML = state.habits.map((h) => {
+    const st = habitStats(h);
+    const doneToday = Boolean(h.days[dayKey(today)]);
+    const dots = WEEKDAYS.map((label, i) => {
+      const d = addDays(monday, i);
+      const key = dayKey(d);
+      const cls = [h.days[key] ? "on" : "", key === dayKey(today) ? "today" : "", d > today ? "future" : ""].join(" ");
+      return `<button class="dot ${cls}" data-action="day" data-day="${key}" ${d > today ? "disabled" : ""} aria-label="${key}">${label}</button>`;
+    }).join("");
+    const goal = h.perWeek === 7 ? "Daily" : `${Math.min(st.weekCount, h.perWeek)}/${h.perWeek} this week${st.weekCount >= h.perWeek ? " ✓" : ""}`;
+    const unit = (n) => `${n} ${st.unit === "days" ? (n === 1 ? "day" : "days") : (n === 1 ? "week" : "weeks")}`;
+    return `
+      <div class="habit ${doneToday ? "done" : ""}" data-id="${h.id}" style="--c:${habitColor(h)}">
+        <div class="habit-top">
+          <button class="orb ${doneToday ? "filled" : ""}" data-action="today" aria-label="Done today"></button>
+          <div class="habit-name">${escapeHtml(h.name)}</div>
+          <span class="habit-goal">${goal}</span>
+          <button class="more" data-action="habit-more" aria-label="More">⋯</button>
+        </div>
+        <div class="week">${dots}</div>
+        <div class="habit-stats">
+          <span>🔥 ${unit(st.current)}</span>
+          <span>🏆 Best ${unit(st.best)}</span>
+          <span>✨ ${st.total} ${st.total === 1 ? "day" : "days"} total</span>
+        </div>
+      </div>`;
+  }).join("");
+}
+
+function addHabit(raw) {
+  let name = raw.trim();
+  if (!name) return;
+  let perWeek = 7;
+  const m = name.match(/\s+(\d)\s*(?:x|×|times)?\s*(?:\/\s*w(?:ee)?k|a week|per week)?$/i);
+  if (m && +m[1] >= 1 && +m[1] <= 7) {
+    perWeek = +m[1];
+    name = name.slice(0, m.index).trim();
+  }
+  if (!name) return;
+  state.habits.push({ id: uid(), name, perWeek, days: {}, createdAt: Date.now() });
+  commit();
+}
+
+function toggleHabitDay(habit, key) {
+  const before = habitStats(habit);
+  if (habit.days[key]) delete habit.days[key];
+  else habit.days[key] = true;
+  commit();
+  const after = habitStats(habit);
+  if (habit.perWeek < 7 && before.weekCount < habit.perWeek && after.weekCount >= habit.perWeek) toast(`${habit.name}: week goal hit 🎉`);
+  else if (after.current > before.current && after.current > 1 && after.current === after.best) toast(`${habit.name}: new best streak 🏆`);
+}
+
+function habitMenu(habit) {
+  openSheet(habit.name, [
+    { label: "Rename", run: () => {
+      const name = (prompt("Habit name", habit.name) || "").trim();
+      if (name) { habit.name = name; commit(); }
+    } },
+    { label: `Times per week (now ${habit.perWeek === 7 ? "daily" : habit.perWeek})`, run: () => openSheet("Times per week", [1, 2, 3, 4, 5, 6, 7].map((n) => ({
+      label: n === 7 ? "Every day" : `${n}× a week`,
+      run: () => { habit.perWeek = n; commit(); },
+    }))) },
+    { label: "Move up", run: () => moveHabit(habit, -1) },
+    { label: "Move down", run: () => moveHabit(habit, 1) },
+    { label: "Delete", danger: true, run: () => {
+      const index = state.habits.indexOf(habit);
+      state.habits.splice(index, 1);
+      lastDeletedHabit = { habit, index };
+      commit();
+      toast("Habit deleted", { label: "Undo", run: () => {
+        if (!lastDeletedHabit) return;
+        state.habits.splice(Math.min(lastDeletedHabit.index, state.habits.length), 0, lastDeletedHabit.habit);
+        lastDeletedHabit = null;
+        commit();
+      } });
+    } },
+  ]);
+}
+
+function moveHabit(habit, delta) {
+  const i = state.habits.indexOf(habit);
+  const j = i + delta;
+  if (j < 0 || j >= state.habits.length) return;
+  [state.habits[i], state.habits[j]] = [state.habits[j], state.habits[i]];
+  commit();
+}
+
 // ---------- Backup & export ----------
 
 function exportMarkdown() {
@@ -575,6 +732,14 @@ function exportMarkdown() {
   if (done.length) parts.push("## Done", "", ...done.map(line), "");
   const days = Object.entries(state.focus.history).sort();
   if (days.length) parts.push("## Focus", "", ...days.map(([d, s]) => `- ${d}  ${hoursMinutes(s)}`), "");
+  if (state.habits.length) {
+    parts.push("## Habits", "");
+    for (const h of state.habits) {
+      const st = habitStats(h);
+      parts.push(`- ${h.name} (${h.perWeek === 7 ? "daily" : `${h.perWeek}x/week`}): ${st.total} days, best streak ${st.best} ${st.unit}`);
+    }
+    parts.push("");
+  }
   if (state.notes.trim()) parts.push("## Notes", "", state.notes.trim(), "");
   shareFile(`focus-${dayKey()}.md`, parts.join("\n"), "text/markdown");
 }
@@ -613,6 +778,7 @@ function restore() {
       if (data.version !== 1 || !Array.isArray(data.tasks)) throw new Error("bad file");
       if (!confirm(`Replace everything here with this backup (${data.tasks.length} tasks)?`)) return;
       state = data;
+      state.habits ||= [];
       rollover();
       commit();
       toast("Backup restored");
@@ -785,7 +951,7 @@ document.querySelector(".tabs").addEventListener("click", (event) => {
   if (!tab) return;
   if (editingId) finishEdit();
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t === tab));
-  for (const name of ["tasks", "done", "notes"]) $(`tab-${name}`).hidden = name !== tab.dataset.tab;
+  for (const name of ["tasks", "habits", "done", "notes"]) $(`tab-${name}`).hidden = name !== tab.dataset.tab;
 });
 
 $("menu-button").addEventListener("click", appMenu);
@@ -868,6 +1034,28 @@ $("task-list").addEventListener("input", (event) => {
 
 $("task-list").addEventListener("focusout", (event) => {
   if (event.target.classList.contains("edit-box") && editingId) finishEdit(true);
+});
+
+$("habit-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  addHabit($("habit-input").value);
+  $("habit-input").value = "";
+});
+
+$("habit-list").addEventListener("click", (event) => {
+  const idea = event.target.closest(".idea");
+  if (idea) {
+    state.habits.push({ id: uid(), name: idea.dataset.name, perWeek: +idea.dataset.per, days: {}, createdAt: Date.now() });
+    commit();
+    return;
+  }
+  const card = event.target.closest(".habit");
+  const action = event.target.closest("[data-action]");
+  const habit = card && findHabit(card.dataset.id);
+  if (!habit || !action) return;
+  if (action.dataset.action === "today") toggleHabitDay(habit, dayKey());
+  if (action.dataset.action === "day") toggleHabitDay(habit, action.dataset.day);
+  if (action.dataset.action === "habit-more") habitMenu(habit);
 });
 
 $("done-list").addEventListener("click", (event) => {
