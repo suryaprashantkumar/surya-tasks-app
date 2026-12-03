@@ -152,6 +152,11 @@ function rollover() {
     changed = true;
   }
 
+  const before = state.sections.length;
+  state.sections = state.sections.filter((s) =>
+    !/^\d{2} [A-Z][a-z]{2}$/.test(s.name) || state.tasks.some((t) => !t.done && t.sectionId === s.id));
+  if (state.sections.length !== before) changed = true;
+
   for (const task of state.tasks) {
     if (!sectionById(task.sectionId)) {
       task.sectionId = ensureSection("Inbox").id;
@@ -252,7 +257,6 @@ function renderTasks() {
   const html = state.sections
     .map((section) => {
       const tasks = open.filter((t) => t.sectionId === section.id);
-      if (!tasks.length) return "";
       const collapsed = Boolean(state.collapsed[section.id]);
       const color = colorFor(section.id);
       const header = `
@@ -262,7 +266,7 @@ function renderTasks() {
       return header + (collapsed ? "" : tasks.map((t) => taskRow(t, color)).join(""));
     })
     .join("");
-  $("task-list").innerHTML = html || `<div class="empty">Nothing here. Add a task above ✨</div>`;
+  $("task-list").innerHTML = html + (open.length ? "" : `<div class="empty">Nothing here. Add a task above ✨</div>`);
 
   const box = document.querySelector(".edit-box");
   if (box) {
@@ -324,6 +328,7 @@ function renderDone() {
 }
 
 function tick() {
+  if (drag.active) return;
   if (rollover()) {
     render();
     return;
@@ -607,6 +612,149 @@ async function appMenu() {
     { note: persisted ? "Storage is marked persistent." : "Tip: back up now and then. iOS can clear data for apps you don't open for weeks." },
   ]);
 }
+
+// ---------- Drag & drop ----------
+
+const drag = { pending: null, timer: null, active: false, task: null, row: null, ghost: null, target: null, startX: 0, startY: 0, offsetY: 0, pointerY: 0, raf: 0 };
+let suppressClick = false;
+
+function beginDrag(row, x, y) {
+  const task = findTask(row.dataset.id);
+  if (!task || editingId) return;
+  const rect = row.getBoundingClientRect();
+  const ghost = row.cloneNode(true);
+  ghost.classList.add("drag-ghost");
+  ghost.removeAttribute("id");
+  Object.assign(ghost.style, { width: `${rect.width}px`, left: `${rect.left}px`, top: `${rect.top}px` });
+  document.body.appendChild(ghost);
+  Object.assign(drag, { active: true, task, row, ghost, offsetY: y - rect.top, pointerY: y });
+  row.classList.add("dragging");
+  document.body.classList.add("is-dragging");
+  navigator.vibrate?.(10);
+  autoScroll();
+}
+
+function clearDropMarks() {
+  document.querySelectorAll(".drop-before, .drop-after, .drop-into").forEach((el) => el.classList.remove("drop-before", "drop-after", "drop-into"));
+}
+
+function moveDrag(x, y) {
+  drag.pointerY = y;
+  drag.ghost.style.top = `${y - drag.offsetY}px`;
+  clearDropMarks();
+  const el = document.elementFromPoint(x, y);
+  const header = el && el.closest("#task-list .section-header");
+  const row = el && el.closest("#task-list .row");
+  if (header) {
+    header.classList.add("drop-into");
+    drag.target = { sectionId: header.dataset.id };
+  } else if (row && row !== drag.row) {
+    const r = row.getBoundingClientRect();
+    const after = y > r.top + r.height / 2;
+    row.classList.add(after ? "drop-after" : "drop-before");
+    drag.target = { taskId: row.dataset.id, after };
+  } else {
+    drag.target = null;
+  }
+}
+
+function autoScroll() {
+  if (!drag.active) return;
+  const edge = 80;
+  if (drag.pointerY < edge) window.scrollBy(0, -Math.ceil((edge - drag.pointerY) / 6));
+  else if (drag.pointerY > innerHeight - edge) window.scrollBy(0, Math.ceil((drag.pointerY - (innerHeight - edge)) / 6));
+  drag.raf = requestAnimationFrame(autoScroll);
+}
+
+function applyDrop(task, target) {
+  const tasks = state.tasks;
+  tasks.splice(tasks.indexOf(task), 1);
+  if (target.sectionId) {
+    task.sectionId = target.sectionId;
+    state.collapsed[target.sectionId] = false;
+    let last = -1;
+    tasks.forEach((t, i) => { if (!t.done && t.sectionId === target.sectionId) last = i; });
+    tasks.splice(last + 1, 0, task);
+  } else {
+    const other = findTask(target.taskId);
+    if (!other) return tasks.push(task);
+    task.sectionId = other.sectionId;
+    const i = tasks.indexOf(other);
+    tasks.splice(target.after ? i + 1 : i, 0, task);
+  }
+}
+
+function endDrag(drop) {
+  clearTimeout(drag.timer);
+  drag.timer = null;
+  drag.pending = null;
+  if (!drag.active) return;
+  cancelAnimationFrame(drag.raf);
+  if (drop && drag.target) applyDrop(drag.task, drag.target);
+  drag.ghost.remove();
+  drag.row.classList.remove("dragging");
+  clearDropMarks();
+  document.body.classList.remove("is-dragging");
+  Object.assign(drag, { active: false, task: null, row: null, ghost: null, target: null });
+  suppressClick = true;
+  setTimeout(() => (suppressClick = false), 80);
+  commit();
+}
+
+const draggableRow = (target) => !target.closest("button, textarea") && target.closest("#task-list .row");
+
+$("task-list").addEventListener("touchstart", (event) => {
+  const row = draggableRow(event.target);
+  if (!row || event.touches.length > 1) return;
+  const t = event.touches[0];
+  drag.startX = t.clientX;
+  drag.startY = t.clientY;
+  drag.timer = setTimeout(() => beginDrag(row, drag.startX, drag.startY), 350);
+}, { passive: true });
+
+$("task-list").addEventListener("touchmove", (event) => {
+  const t = event.touches[0];
+  if (drag.active) {
+    event.preventDefault();
+    moveDrag(t.clientX, t.clientY);
+  } else if (drag.timer && Math.hypot(t.clientX - drag.startX, t.clientY - drag.startY) > 8) {
+    clearTimeout(drag.timer);
+    drag.timer = null;
+  }
+}, { passive: false });
+
+$("task-list").addEventListener("touchend", (event) => {
+  if (drag.active) event.preventDefault();
+  endDrag(true);
+});
+$("task-list").addEventListener("touchcancel", () => endDrag(false));
+
+$("task-list").addEventListener("mousedown", (event) => {
+  if (event.button !== 0) return;
+  const row = draggableRow(event.target);
+  if (!row) return;
+  drag.pending = row;
+  drag.startX = event.clientX;
+  drag.startY = event.clientY;
+});
+document.addEventListener("mousemove", (event) => {
+  if (drag.active) {
+    event.preventDefault();
+    moveDrag(event.clientX, event.clientY);
+  } else if (drag.pending && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > 6) {
+    beginDrag(drag.pending, drag.startX, drag.startY);
+    drag.pending = null;
+    if (drag.active) moveDrag(event.clientX, event.clientY);
+  }
+});
+document.addEventListener("mouseup", () => endDrag(true));
+document.addEventListener("keydown", (event) => { if (event.key === "Escape" && drag.active) endDrag(false); });
+document.addEventListener("click", (event) => {
+  if (suppressClick) {
+    event.stopPropagation();
+    event.preventDefault();
+  }
+}, true);
 
 // ---------- Events ----------
 
