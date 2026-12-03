@@ -570,7 +570,7 @@ let lastDeletedHabit = null;
 function habitColor(habit) {
   let hash = 0;
   for (const ch of habit.id) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
-  return PALETTE[hash % PALETTE.length];
+  return PALETTE[hash % (PALETTE.length - 1)];
 }
 
 function habitStats(habit) {
