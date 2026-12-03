@@ -507,6 +507,10 @@ body.calm * { box-shadow: none !important; text-shadow: none !important; filter:
 .due-soon { color: var(--joy); font-weight: 700; }
 .review-title { font-weight: 800; }
 #review-sheet .review { padding: 8px 2px 4px; }
+.review-seg { width: fit-content; margin: 0 auto 10px; }
+.review-seg button { padding: 6px 18px; }
+.goal-dot { width: 24px; height: 24px; flex: none; display: grid; place-items: center; }
+.goal-dot::after { content: ""; width: 12px; height: 12px; border-radius: 4px; background: var(--c); box-shadow: 0 0 8px var(--c); }
 .tab { white-space: nowrap; }
 @media (max-width: 420px) { .tabs { gap: 2px; } .tab { padding: 7px 9px; font-size: 13px; } .tab-icons .menu-button { min-width: 28px; } .badge { margin-left: 3px; } }
 

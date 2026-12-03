@@ -316,7 +316,8 @@ function render() {
   updateBadge();
 }
 
-let reviewWeek = 0;
+let reviewMode = "day";
+let reviewOffset = 0;
 
 function renderFocus() {
   const running = Boolean(state.focus.runningSince);
@@ -1323,9 +1324,41 @@ function goalMenu(goal) {
 
 // ---------- Weekly review ----------
 
-function reviewRange(offset = reviewWeek) {
-  const start = addDays(mondayOf(parseDay(dayKey())), offset * 7);
-  return { start, end: addDays(start, 7) };
+const RANGE_SECTIONS = { day: ["today"], week: ["today", "this week"], month: ["today", "this week", "this month"] };
+const RANGE_TARGET = { day: "Today", week: "This week", month: "This month" };
+
+function periodRange(mode, offset) {
+  const today = parseDay(dayKey());
+  if (mode === "day") {
+    const start = addDays(today, offset);
+    return { start, end: addDays(start, 1) };
+  }
+  if (mode === "week") {
+    const start = addDays(mondayOf(today), offset * 7);
+    return { start, end: addDays(start, 7) };
+  }
+  const start = new Date(today.getFullYear(), today.getMonth() + offset, 1);
+  return { start, end: new Date(start.getFullYear(), start.getMonth() + 1, 1) };
+}
+
+function reviewRange(offset = reviewOffset) {
+  return periodRange(reviewMode, offset);
+}
+
+function periodLabel(mode, offset, start) {
+  if (mode === "day") {
+    if (offset === 0) return "Today";
+    if (offset === -1) return "Yesterday";
+    return start.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+  }
+  if (mode === "week") {
+    if (offset === 0) return "This week";
+    if (offset === -1) return "Last week";
+    return `Week of ${shortDate(start)}`;
+  }
+  if (offset === 0) return "This month";
+  if (offset === -1) return "Last month";
+  return `${MONTH_NAMES[start.getMonth()]} ${start.getFullYear()}`;
 }
 
 function reviewData(start, end) {
@@ -1351,14 +1384,9 @@ function reviewData(start, end) {
   return { tasks, focus, taskTime: tasks.reduce((sum, t) => sum + t.seconds, 0), habits, routines, steps, achieved, streak };
 }
 
-function weekLabel(offset, start) {
-  if (offset === 0) return "This week";
-  if (offset === -1) return "Last week";
-  return `Week of ${shortDate(start)}`;
-}
 
 function openReview() {
-  reviewWeek = 0;
+  reviewOffset = 0;
   $("review-sheet").hidden = false;
   $("sheet-backdrop").hidden = false;
   renderReview();
@@ -1367,10 +1395,10 @@ function openReview() {
 function renderStatsLine() {
   const { start, end } = reviewRange(0);
   const d = reviewData(start, end);
-  const bits = [`${d.tasks.length} done`, `${hoursMinutes(d.focus)} focus`];
+  const bits = [`${d.tasks.length} done`, `${hoursMinutes(d.focus)} well spent`];
   if (state.habits.length) bits.push(`habits ${d.habits.completion}%`);
   if (d.streak) bits.push(`🔥 ${d.streak.name} ${d.streak.n}${d.streak.unit === "days" ? "d" : "w"}`);
-  $("stats-line").innerHTML = `<b>This week</b> · ${escapeHtml(bits.join(" · "))} <span class="chev-right">›</span>`;
+  $("stats-line").innerHTML = `<b>${periodLabel(reviewMode, 0, start)}</b> · ${escapeHtml(bits.join(" · "))} <span class="chev-right">›</span>`;
 }
 
 function renderReview() {
@@ -1392,16 +1420,16 @@ function renderReview() {
   ].filter(Boolean).join(" · ");
   $("review").innerHTML = `
     <div class="review-head">
-      <span class="review-title">Weekly review</span>
+      <span class="review-title">Review</span>
       <div class="review-nav">
-        <button data-review="prev" aria-label="Previous week">‹</button>
-        <span>${weekLabel(reviewWeek, start)}</span>
-        <button data-review="next" aria-label="Next week" ${reviewWeek >= 0 ? "disabled" : ""}>›</button>
+        <button data-review="prev" aria-label="Previous">‹</button>
+        <span>${periodLabel(reviewMode, reviewOffset, start)}</span>
+        <button data-review="next" aria-label="Next" ${reviewOffset >= 0 ? "disabled" : ""}>›</button>
       </div>
     </div>
     <div class="review-grid">
       ${tile(d.tasks.length, "Tasks done", "var(--sadness)")}
-      ${tile(hoursMinutes(d.focus), "Focus", "var(--joy)")}
+      ${tile(hoursMinutes(d.focus), "Well spent", "var(--joy)")}
       ${tile(state.habits.length ? `${d.habits.completion}%` : "—", "Habits kept", "var(--disgust)")}
       ${tile(d.routines.length, "Routines done", "var(--fear)")}
       ${tile(d.steps.length, d.achieved.length ? `Goal steps · 🏆 ${d.achieved.length}` : "Goal steps", "var(--anger)")}
@@ -1409,7 +1437,7 @@ function renderReview() {
     </div>
     <div class="review-foot">
       <span>Today: ${todayBits}</span>
-      <button data-review="share">Share week</button>
+      <button data-review="share">Share</button>
     </div>
     <button class="sheet-button cancel" data-review="close">Close</button>`;
 }
@@ -1419,7 +1447,8 @@ function shareReview() {
   const d = reviewData(start, end);
   const last = addDays(end, -1);
   const range = `${shortDate(start)} – ${shortDate(last)}`;
-  const lines = [`# Week of ${range}`, "",
+  const title = periodLabel(reviewMode, reviewOffset, start);
+  const lines = [`# ${title} (${reviewMode === "day" ? shortDate(start) : range})`, "",
     `- Tasks completed: ${d.tasks.length}${d.taskTime >= 60 ? ` (${hoursMinutes(d.taskTime)} tracked)` : ""}`,
     `- Focus time: ${hoursMinutes(d.focus)}`,
     ...(state.habits.length ? [`- Habits kept: ${d.habits.completion}% (${d.habits.checkins} check-ins)`] : []),
@@ -1549,12 +1578,12 @@ async function toggleBadge() {
 
 // ---------- Today ----------
 
-function todayItems() {
+function todayItems(mode = reviewMode) {
   const today = dayKey();
-  const nextMonday = addDays(mondayOf(parseDay(today)), 7);
-  const isWeekSection = (name) => /^this week$/i.test(name);
+  const { end } = periodRange(mode, 0);
+  const wanted = RANGE_SECTIONS[mode];
   const groups = [];
-  for (const section of state.sections.filter((s) => /^today$/i.test(s.name) || isWeekSection(s.name))) {
+  for (const section of state.sections.filter((s) => wanted.includes(s.name.toLowerCase()))) {
     const tasks = state.tasks.filter((t) => !t.done && t.sectionId === section.id);
     if (tasks.length) groups.push({ title: section.name, color: colorFor(section.id), items: tasks.map((t) => ({ kind: "task", item: t, name: plainText(t.text), html: renderText(t.text) + goalChip(t), sub: "", color: colorFor(section.id), done: false, seconds: taskSeconds(t) })) });
   }
@@ -1568,19 +1597,28 @@ function todayItems() {
   })) });
   const routines = state.routines
     .map((r) => ({ r, st: routineStatus(r) }))
-    .filter(({ st }) => st.next < nextMonday)
+    .filter(({ st }) => st.next < end)
     .sort((a, b) => a.st.days - b.st.days);
   if (routines.length) groups.push({ title: "Routines", color: "var(--fear)", items: routines.map(({ r, st }) => ({
     kind: "routine", item: r, name: r.name, html: escapeHtml(r.name), color: GOAL_COLORS[colorIndex(state.routines, r)], done: false, seconds: routinePendingSeconds(r),
     sub: `<span class="due-${st.key}">${st.text}</span>`,
   })) });
+  if (mode !== "day") {
+    const goals = state.goals.filter((g) => !g.achievedAt && g.due && parseDay(g.due) < end);
+    if (goals.length) groups.push({ title: "Goals", color: "var(--anger)", items: goals.map((g) => ({
+      kind: "goal", item: g, name: g.name, html: escapeHtml(g.name), color: goalColor(g), done: false, seconds: 0,
+      sub: `${goalProgress(g).pct}% · ${dueText(g)}`,
+    })) });
+  }
   return groups;
 }
 
 function renderToday() {
+  document.querySelectorAll("#review-seg [data-range]").forEach((b) => b.classList.toggle("active", b.dataset.range === reviewMode));
+  $("today-input").placeholder = `Add a task for ${{ day: "today", week: "this week", month: "this month" }[reviewMode]}`;
   const groups = todayItems();
   if (!groups.length) {
-    $("today-list").innerHTML = `<div class="empty">Nothing due today or this week ✨<br>Add a task above, or check your other tabs.</div>`;
+    $("today-list").innerHTML = `<div class="empty">Nothing due ${{ day: "today", week: "this week", month: "this month" }[reviewMode]} ✨<br>Add a task above, or check your other tabs.</div>`;
     return;
   }
   $("today-list").innerHTML = groups.map((g) => `
@@ -1590,18 +1628,19 @@ function renderToday() {
       const time = clock(x.seconds);
       return `
       <div class="row today-row ${x.done ? "is-done" : ""} ${running ? "running" : ""}" data-kind="${x.kind}" data-id="${x.item.id}" style="--c:${x.color}">
-        <button class="orb ${x.done ? "filled" : ""}" data-today="done" aria-label="Done"></button>
+        ${x.kind === "goal" ? `<span class="goal-dot"></span>` : `<button class="orb ${x.done ? "filled" : ""}" data-today="done" aria-label="Done"></button>`}
         <div class="today-body">
           <div class="row-text">${x.html}</div>
           ${x.sub ? `<div class="today-sub">${x.sub}</div>` : ""}
         </div>
-        <button class="timer" data-today="timer" ${running ? 'id="active-timer"' : ""} aria-label="Timer">${running ? "⏸" : "▶"}${time ? " " + time : ""}</button>
+        ${x.kind === "goal" ? `<button class="timer" data-today="open" aria-label="Open goal">›</button>` : `<button class="timer" data-today="timer" ${running ? 'id="active-timer"' : ""} aria-label="Timer">${running ? "⏸" : "▶"}${time ? " " + time : ""}</button>`}
       </div>`;
     }).join("")}`).join("");
 }
 
 function todayAction(row, action, orb) {
   const kind = row.dataset.kind;
+  if (kind === "goal") return goTo("goals", `.goal[data-id="${row.dataset.id}"]`, () => { const g = findGoal(row.dataset.id); if (g) g.open = true; });
   const item = kind === "task" ? findTask(row.dataset.id) : kind === "habit" ? findHabit(row.dataset.id) : findRoutine(row.dataset.id);
   if (!item) return;
   if (action === "timer") return toggleTimer(kind, item);
@@ -1903,7 +1942,16 @@ $("today-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const value = $("today-input").value.trim();
   $("today-input").value = "";
-  if (value) addTask(/^\s*[^-:*`\[]{1,30}?\s*[-:]\s+\S/.test(value) ? value : `Today - ${value}`);
+  if (!value) return;
+  if (/^\s*[^-:*`\[]{1,30}?\s*[-:]\s+\S/.test(value)) addTask(value);
+  else pushTask(value, ensureSection(RANGE_TARGET[reviewMode]));
+});
+
+$("review-seg").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-range]");
+  if (!button) return;
+  reviewMode = button.dataset.range;
+  render();
 });
 
 $("today-list").addEventListener("click", (event) => {
@@ -1918,8 +1966,8 @@ $("review").addEventListener("click", (event) => {
   if (!target) return;
   const action = target.dataset.review;
   if (action === "close") closeSheet();
-  if (action === "prev") { reviewWeek -= 1; renderReview(); }
-  if (action === "next") { reviewWeek = Math.min(0, reviewWeek + 1); renderReview(); }
+  if (action === "prev") { reviewOffset -= 1; renderReview(); }
+  if (action === "next") { reviewOffset = Math.min(0, reviewOffset + 1); renderReview(); }
   if (action === "share") shareReview();
 });
 

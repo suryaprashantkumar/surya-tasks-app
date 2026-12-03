@@ -26,7 +26,7 @@
       <div class="focus-row">
         <span id="focus-icon" class="focus-icon">🌙</span>
         <div class="focus-text">
-          <div class="caption">TODAY'S FOCUS</div>
+          <div class="caption">TIME WELL SPENT</div>
           <div id="focus-time" class="focus-time">0m 00s</div>
           <div id="focus-message" class="focus-message">Ready when you are</div>
         </div>
@@ -35,7 +35,7 @@
     </section>
 
     <nav class="tabs" role="tablist">
-      <button role="tab" data-tab="today" class="tab active">Today</button>
+      <button role="tab" data-tab="today" class="tab active">Review</button>
       <button role="tab" data-tab="tasks" class="tab">Tasks</button>
       <button role="tab" data-tab="habits" class="tab">Habits</button>
       <button role="tab" data-tab="routines" class="tab">Routines<span id="routine-badge" class="badge" hidden></span></button>
@@ -43,6 +43,11 @@
     </nav>
 
     <section id="tab-today" class="tab-panel">
+      <div id="review-seg" class="seg review-seg">
+        <button data-range="day" class="active">Today</button>
+        <button data-range="week">Week</button>
+        <button data-range="month">Month</button>
+      </div>
       <form id="today-form" class="add-form" autocomplete="off">
         <input id="today-input" type="text" placeholder="Add a task for today" enterkeyhint="done">
       </form>
