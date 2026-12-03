@@ -2,6 +2,15 @@
 
 const STORAGE_KEY = "focus-app-v1";
 const PALETTE = ["var(--sadness)", "var(--fear)", "var(--anger)", "var(--disgust)", "var(--joy)"];
+const GOAL_COLORS = PALETTE.slice(0, -1);
+
+function colorIndex(list, item) {
+  if (item.color == null) {
+    const used = GOAL_COLORS.map((_, i) => list.filter((x) => x.color === i).length);
+    item.color = used.indexOf(Math.min(...used));
+  }
+  return item.color % GOAL_COLORS.length;
+}
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const $ = (id) => document.getElementById(id);
 
@@ -618,9 +627,7 @@ const findHabit = (id) => state.habits.find((h) => h.id === id);
 let lastDeletedHabit = null;
 
 function habitColor(habit) {
-  let hash = 0;
-  for (const ch of habit.id) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
-  return PALETTE[hash % (PALETTE.length - 1)];
+  return GOAL_COLORS[colorIndex(state.habits, habit)];
 }
 
 function habitStats(habit) {
@@ -663,6 +670,10 @@ function habitStats(habit) {
 }
 
 function renderHabits() {
+  if (state.habits.some((h) => h.color == null)) {
+    state.habits.forEach(habitColor);
+    save();
+  }
   if (!state.habits.length) {
     $("habit-list").innerHTML = `
       <div class="empty">Habits reset every day. Tap one to start:</div>
@@ -1056,14 +1067,8 @@ const findGoal = (id) => state.goals.find((g) => g.id === id);
 let focusStepGoal = null;
 let lastDeletedGoal = null;
 
-const GOAL_COLORS = PALETTE.slice(0, -1);
-
 function goalColor(goal) {
-  if (goal.color == null) {
-    const used = GOAL_COLORS.map((_, i) => state.goals.filter((g) => g.color === i).length);
-    goal.color = used.indexOf(Math.min(...used));
-  }
-  return GOAL_COLORS[goal.color % GOAL_COLORS.length];
+  return GOAL_COLORS[colorIndex(state.goals, goal)];
 }
 
 function goalChip(task) {
