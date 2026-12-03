@@ -309,7 +309,13 @@ function render() {
   renderHabits();
   renderRoutines();
   renderGoals();
+  renderReview();
+  document.body.classList.toggle("calm", Boolean(state.settings?.calm));
+  updateBadge();
 }
+
+let reviewing = true;
+let reviewWeek = 0;
 
 function renderFocus() {
   const running = Boolean(state.focus.runningSince);
@@ -320,6 +326,10 @@ function renderFocus() {
   $("focus-message").textContent = label ? `Now: ${label}` : encouragement(elapsed, running);
   $("focus-button").textContent = running ? "Pause" : "Start";
   document.querySelector(".focus-card").classList.toggle("running", running);
+  const pill = $("review-focus");
+  if (pill) pill.textContent = `${running ? "🔥" : "🌙"} ${hoursMinutes(elapsed)}`;
+  const play = $("review-play");
+  if (play) play.textContent = running ? "Pause" : "Start";
 }
 
 function renderTasks() {
@@ -563,6 +573,10 @@ function remindMe(task) {
     ...SHORTCUT_STEPS.map((note) => ({ note })),
     { label: "Done, remind me now", run: () => { localStorage.setItem("focus-shortcut-ready", "1"); runReminderShortcut(task); } },
   ]);
+}
+
+function remindText(text) {
+  remindMe({ text });
 }
 
 function runReminderShortcut(task) {
@@ -1033,6 +1047,7 @@ function routineMenu(r) {
   const history = [...r.history].sort().reverse();
   openSheet(r.name, [
     { label: "Done on another day…", run: () => pickDate((key) => markRoutineDone(r, key)) },
+    { label: "Remind me… (Apple Reminders)", run: () => remindText(`${r.name} (due ${shortDate(routineNext(r))})`) },
     { label: `How often (now ${intervalLabel(r.every, r.unit).toLowerCase()})`, run: () => pickInterval("How often?", (every, unit) => {
       Object.assign(r, { every, unit });
       commit();
@@ -1302,6 +1317,219 @@ function goalMenu(goal) {
   ]);
 }
 
+// ---------- Weekly review ----------
+
+function reviewRange(offset = reviewWeek) {
+  const start = addDays(mondayOf(parseDay(dayKey())), offset * 7);
+  return { start, end: addDays(start, 7) };
+}
+
+function reviewData(start, end) {
+  const inRange = (ms) => ms >= start.getTime() && ms < end.getTime();
+  const inDays = (key) => key >= dayKey(start) && key < dayKey(end);
+  const today = dayKey();
+  const tomorrow = addDays(parseDay(today), 1);
+  let focus = 0;
+  for (let d = start; d < end && d < tomorrow; d = addDays(d, 1)) {
+    const key = dayKey(d);
+    focus += key === today ? focusElapsed() : state.focus.history[key] || 0;
+  }
+  const tasks = state.tasks.filter((t) => t.done && t.completedAt && inRange(t.completedAt)).sort((a, b) => a.completedAt - b.completedAt);
+  const habits = periodStats(state.habits, start, end);
+  const routines = state.routines.flatMap((r) => r.history.filter(inDays).map((key) => ({ r, key })));
+  const steps = state.goals.flatMap((g) => g.steps.filter((st) => st.done && st.doneAt && inRange(st.doneAt)).map((st) => ({ g, st })));
+  const achieved = state.goals.filter((g) => g.achievedAt && inRange(g.achievedAt));
+  let streak = null;
+  for (const h of state.habits) {
+    const st = habitStats(h);
+    if (st.current && (!streak || st.current > streak.n)) streak = { name: h.name, n: st.current, unit: st.unit };
+  }
+  return { tasks, focus, taskTime: tasks.reduce((sum, t) => sum + t.seconds, 0), habits, routines, steps, achieved, streak };
+}
+
+function weekLabel(offset, start) {
+  if (offset === 0) return "This week";
+  if (offset === -1) return "Last week";
+  return `Week of ${shortDate(start)}`;
+}
+
+function renderReview() {
+  const card = document.querySelector(".focus-card");
+  card.classList.toggle("reviewing", reviewing);
+  $("review").hidden = !reviewing;
+  if (!reviewing) return;
+  const { start, end } = reviewRange();
+  const d = reviewData(start, end);
+  const running = Boolean(state.focus.runningSince);
+  const today = dayKey();
+  const todaySection = findSection("Today");
+  const doneToday = state.tasks.filter((t) => t.done && t.completedAt && dayKey(new Date(t.completedAt)) === today).length;
+  const habitsToday = state.habits.filter((h) => h.days[today]).length;
+  const due = state.routines.filter((r) => routineStatus(r).key === "overdue").length;
+  const openToday = todaySection ? state.tasks.filter((t) => !t.done && t.sectionId === todaySection.id).length : 0;
+  const tile = (value, label, color) => `<div class="tile" style="--c:${color}"><b>${value}</b><span>${label}</span></div>`;
+  const todayBits = [
+    `${doneToday} done${openToday ? `, ${openToday} to go` : ""}`,
+    state.habits.length ? `${habitsToday}/${state.habits.length} habits` : "",
+    due ? `${due} routine${due === 1 ? "" : "s"} due` : "",
+  ].filter(Boolean).join(" · ");
+  $("review").innerHTML = `
+    <div class="review-head">
+      <button id="review-focus" class="pill" data-review="focus" aria-label="Show focus timer">${running ? "🔥" : "🌙"} ${hoursMinutes(focusElapsed())}</button>
+      <div class="review-nav">
+        <button data-review="prev" aria-label="Previous week">‹</button>
+        <span>${weekLabel(reviewWeek, start)}</span>
+        <button data-review="next" aria-label="Next week" ${reviewWeek >= 0 ? "disabled" : ""}>›</button>
+      </div>
+      <button id="review-play" class="pill play" data-review="play">${running ? "Pause" : "Start"}</button>
+    </div>
+    <div class="review-grid">
+      ${tile(d.tasks.length, "Tasks done", "var(--sadness)")}
+      ${tile(hoursMinutes(d.focus), "Focus", "var(--joy)")}
+      ${tile(state.habits.length ? `${d.habits.completion}%` : "—", "Habits kept", "var(--disgust)")}
+      ${tile(d.routines.length, "Routines done", "var(--fear)")}
+      ${tile(d.steps.length, d.achieved.length ? `Goal steps · 🏆 ${d.achieved.length}` : "Goal steps", "var(--anger)")}
+      ${tile(d.streak ? `${d.streak.n}${d.streak.unit === "days" ? "d" : "w"}` : "—", d.streak ? `🔥 ${escapeHtml(d.streak.name)}` : "Top streak", "var(--joy)")}
+    </div>
+    <div class="review-foot">
+      <span>Today: ${todayBits}</span>
+      <button data-review="share">Share week</button>
+    </div>`;
+}
+
+function shareReview() {
+  const { start, end } = reviewRange();
+  const d = reviewData(start, end);
+  const last = addDays(end, -1);
+  const range = `${shortDate(start)} – ${shortDate(last)}`;
+  const lines = [`# Week of ${range}`, "",
+    `- Tasks completed: ${d.tasks.length}${d.taskTime >= 60 ? ` (${hoursMinutes(d.taskTime)} tracked)` : ""}`,
+    `- Focus time: ${hoursMinutes(d.focus)}`,
+    ...(state.habits.length ? [`- Habits kept: ${d.habits.completion}% (${d.habits.checkins} check-ins)`] : []),
+    `- Routines done: ${d.routines.length}`,
+    `- Goal steps done: ${d.steps.length}${d.achieved.length ? `, goals achieved: ${d.achieved.map((g) => g.name).join(", ")}` : ""}`,
+    ""];
+  if (d.tasks.length) {
+    lines.push("## Completed tasks", "");
+    for (const t of d.tasks) {
+      const when = new Date(t.completedAt).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+      const section = t.sectionName || sectionById(t.sectionId)?.name || "";
+      lines.push(`- ${when}${section ? ` · ${section}` : ""} · ${t.text}${clock(t.seconds) ? ` (⏱ ${clock(t.seconds)})` : ""}`);
+    }
+    lines.push("");
+  }
+  if (d.steps.length) lines.push("## Goal progress", "", ...d.steps.map(({ g, st }) => `- ${g.name}: ${st.text}`), "");
+  if (d.routines.length) lines.push("## Routines", "", ...d.routines.map(({ r, key }) => `- ${r.name} (${shortDate(parseDay(key))})`), "");
+  if (state.habits.length) {
+    lines.push("## Habits", "");
+    for (const h of state.habits) {
+      const p = periodStats([h], start, end);
+      const st = habitStats(h);
+      lines.push(`- ${h.name}: ${p.checkins} ${p.checkins === 1 ? "day" : "days"}, streak ${st.current} ${st.unit}`);
+    }
+    lines.push("");
+  }
+  shareFile(`review-${dayKey(start)}.md`, lines.join("\n"), "text/markdown");
+}
+
+// ---------- Search ----------
+
+let searchResults = [];
+
+function openSearch() {
+  $("search").hidden = false;
+  $("search-input").value = "";
+  renderSearch();
+  $("search-input").focus();
+}
+
+function closeSearch() {
+  $("search").hidden = true;
+  $("search-input").blur();
+}
+
+function flashItem(selector) {
+  requestAnimationFrame(() => {
+    const el = document.querySelector(selector);
+    if (!el) return;
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.add("flash");
+    setTimeout(() => el.classList.remove("flash"), 1800);
+  });
+}
+
+function goTo(tab, selector, prepare) {
+  closeSearch();
+  prepare?.();
+  selectTab(tab);
+  commit();
+  flashItem(selector);
+}
+
+function renderSearch() {
+  const q = $("search-input").value.trim().toLowerCase();
+  searchResults = [];
+  if (q) {
+    const has = (text) => text.toLowerCase().includes(q);
+    for (const t of state.tasks) {
+      if (!has(plainText(t.text))) continue;
+      if (t.done) {
+        searchResults.push({ group: "Completed", label: plainText(t.text), sub: t.completedAt ? shortDate(new Date(t.completedAt)) : "",
+          go: () => goTo("tasks", `.done-row[data-id="${t.id}"]`, () => { state.collapsed.__done = false; }) });
+      } else {
+        searchResults.push({ group: "Tasks", label: plainText(t.text), sub: sectionById(t.sectionId)?.name || "",
+          go: () => goTo("tasks", `#task-list .row[data-id="${t.id}"]`, () => { state.collapsed[t.sectionId] = false; }) });
+      }
+    }
+    for (const h of state.habits) if (has(h.name)) searchResults.push({ group: "Habits", label: h.name, sub: h.perWeek === 7 ? "Daily" : `${h.perWeek}×/week`, go: () => goTo("habits", `.habit[data-id="${h.id}"]`) });
+    for (const r of state.routines) if (has(r.name)) searchResults.push({ group: "Routines", label: r.name, sub: routineStatus(r).text, go: () => goTo("routines", `.routine[data-id="${r.id}"]`) });
+    for (const g of state.goals) {
+      const reveal = () => { g.open = true; if (g.achievedAt) state.collapsed.__achieved = false; };
+      if (has(g.name)) searchResults.push({ group: "Goals", label: g.name, sub: `${goalProgress(g).pct}%`, go: () => goTo("goals", `.goal[data-id="${g.id}"]`, reveal) });
+      for (const st of g.steps) if (has(plainText(st.text))) searchResults.push({ group: "Goal steps", label: plainText(st.text), sub: g.name, go: () => goTo("goals", `.step[data-step="${st.id}"]`, reveal) });
+    }
+  }
+  searchResults = searchResults.slice(0, 60);
+  let html = "";
+  let group = "";
+  searchResults.forEach((r, i) => {
+    if (r.group !== group) { group = r.group; html += `<div class="search-group">${group}</div>`; }
+    html += `<button class="search-row" data-result="${i}"><span>${escapeHtml(r.label)}</span><small>${escapeHtml(r.sub)}</small></button>`;
+  });
+  $("search-results").innerHTML = html || `<div class="empty">${q ? "Nothing found" : "Type to search everything"}</div>`;
+}
+
+// ---------- Badge ----------
+
+function badgeCount() {
+  const today = findSection("Today");
+  const tasks = today ? state.tasks.filter((t) => !t.done && t.sectionId === today.id).length : 0;
+  return tasks + state.routines.filter((r) => routineStatus(r).key === "overdue").length;
+}
+
+function updateBadge() {
+  if (!state.settings?.badge || !navigator.setAppBadge) return;
+  const n = badgeCount();
+  (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
+}
+
+async function toggleBadge() {
+  if (state.settings?.badge) {
+    state.settings = { ...state.settings, badge: false };
+    navigator.clearAppBadge?.().catch(() => {});
+    commit();
+    return toast("Badge off");
+  }
+  if (!navigator.setAppBadge) return toast("Open the app from your Home Screen to use the badge");
+  if ("Notification" in window && Notification.permission !== "granted") {
+    const result = await Notification.requestPermission().catch(() => "denied");
+    if (result !== "granted") return toast("iOS needs notifications allowed for the badge");
+  }
+  state.settings = { ...state.settings, badge: true };
+  commit();
+  toast(`Badge on: ${badgeCount()} now`);
+}
+
 // ---------- Backup & export ----------
 
 function exportMarkdown() {
@@ -1407,6 +1635,11 @@ async function appMenu() {
     { label: "Export as Markdown", run: exportMarkdown },
     { label: "Back up everything (JSON)", run: backup },
     { label: "Restore from backup…", run: restore },
+    { label: `Calm mode: ${state.settings?.calm ? "On" : "Off"}`, run: () => {
+      state.settings = { ...state.settings, calm: !state.settings?.calm };
+      commit();
+    } },
+    { label: `Home Screen badge: ${state.settings?.badge ? "On" : "Off"}`, run: toggleBadge },
     { label: "Apple Reminders setup", run: () => openSheet("Apple Reminders setup", SHORTCUT_STEPS.map((note) => ({ note }))) },
     { note: "The backup has all your tasks (open and completed), habits with their full history, routines, goals and focus time." },
     { note: persisted ? "Storage is marked persistent." : "Tip: back up now and then. iOS can clear data for apps you don't open for weeks." },
@@ -1571,13 +1804,42 @@ document.addEventListener("click", (event) => {
 
 // ---------- Events ----------
 
+function selectTab(name) {
+  if (editingId) finishEdit();
+  document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
+  for (const n of ["tasks", "habits", "routines", "goals"]) $(`tab-${n}`).hidden = n !== name;
+  if (name === "habits") renderHabits();
+}
+
 document.querySelector(".tabs").addEventListener("click", (event) => {
   const tab = event.target.closest(".tab");
-  if (!tab) return;
-  if (editingId) finishEdit();
-  document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t === tab));
-  for (const name of ["tasks", "habits", "routines", "goals"]) $(`tab-${name}`).hidden = name !== tab.dataset.tab;
-  if (tab.dataset.tab === "habits") renderHabits();
+  if (tab) selectTab(tab.dataset.tab);
+});
+
+$("focus-icon").addEventListener("click", () => {
+  reviewing = true;
+  reviewWeek = 0;
+  render();
+});
+
+$("review").addEventListener("click", (event) => {
+  const target = event.target.closest("[data-review]");
+  if (!target) return;
+  const action = target.dataset.review;
+  if (action === "focus") { reviewing = false; render(); }
+  if (action === "play") { state.focus.runningSince ? pauseFocus() : startFocus(); commit(); }
+  if (action === "prev") { reviewWeek -= 1; renderReview(); }
+  if (action === "next") { reviewWeek = Math.min(0, reviewWeek + 1); renderReview(); }
+  if (action === "share") shareReview();
+});
+
+$("search-button").addEventListener("click", openSearch);
+$("search-close").addEventListener("click", closeSearch);
+$("search-input").addEventListener("input", renderSearch);
+$("search-input").addEventListener("keydown", (event) => { if (event.key === "Escape") closeSearch(); });
+$("search-results").addEventListener("click", (event) => {
+  const row = event.target.closest("[data-result]");
+  if (row) searchResults[Number(row.dataset.result)]?.go();
 });
 
 $("menu-button").addEventListener("click", appMenu);

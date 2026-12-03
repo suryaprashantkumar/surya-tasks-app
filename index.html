@@ -18,7 +18,7 @@
   <main id="app">
     <section class="focus-card">
       <div class="focus-row">
-        <span id="focus-icon" class="focus-icon">🌙</span>
+        <button id="focus-icon" class="focus-icon" aria-label="Show weekly review">🌙</button>
         <div class="focus-text">
           <div class="caption">TODAY'S FOCUS</div>
           <div id="focus-time" class="focus-time">0m 00s</div>
@@ -26,6 +26,7 @@
         </div>
         <button id="focus-button" class="focus-button">Start</button>
       </div>
+      <div id="review" class="review" hidden></div>
     </section>
 
     <nav class="tabs" role="tablist">
@@ -33,7 +34,10 @@
       <button role="tab" data-tab="habits" class="tab">Habits</button>
       <button role="tab" data-tab="routines" class="tab">Routines<span id="routine-badge" class="badge" hidden></span></button>
       <button role="tab" data-tab="goals" class="tab">Goals</button>
-      <button id="menu-button" class="menu-button" aria-label="Backup and export">⋯</button>
+      <div class="tab-icons">
+        <button id="search-button" class="menu-button" aria-label="Search"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m20 20-4.6-4.6"/></svg></button>
+        <button id="menu-button" class="menu-button" aria-label="Backup and export">⋯</button>
+      </div>
     </nav>
 
     <section id="tab-tasks" class="tab-panel">
@@ -63,6 +67,14 @@
       <div id="goal-list"></div>
     </section>
   </main>
+
+  <div id="search" class="search" hidden>
+    <div class="search-bar">
+      <input id="search-input" type="search" placeholder="Search tasks, habits, routines, goals" autocomplete="off" enterkeyhint="search">
+      <button id="search-close">Cancel</button>
+    </div>
+    <div id="search-results"></div>
+  </div>
 
   <div id="sheet-backdrop" class="sheet-backdrop" hidden></div>
   <div id="sheet" class="sheet" hidden></div>
