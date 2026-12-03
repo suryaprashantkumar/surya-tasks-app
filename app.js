@@ -1056,10 +1056,14 @@ const findGoal = (id) => state.goals.find((g) => g.id === id);
 let focusStepGoal = null;
 let lastDeletedGoal = null;
 
+const GOAL_COLORS = PALETTE.slice(0, -1);
+
 function goalColor(goal) {
-  let hash = 0;
-  for (const ch of goal.id) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
-  return PALETTE[hash % (PALETTE.length - 1)];
+  if (goal.color == null) {
+    const used = GOAL_COLORS.map((_, i) => state.goals.filter((g) => g.color === i).length);
+    goal.color = used.indexOf(Math.min(...used));
+  }
+  return GOAL_COLORS[goal.color % GOAL_COLORS.length];
 }
 
 function goalChip(task) {
@@ -1151,6 +1155,10 @@ function goalCard(g) {
 }
 
 function renderGoals() {
+  if (state.goals.some((g) => g.color == null)) {
+    state.goals.forEach(goalColor);
+    save();
+  }
   const active = state.goals.filter((g) => !g.achievedAt);
   const achieved = state.goals.filter((g) => g.achievedAt).sort((a, b) => b.achievedAt - a.achievedAt);
   let html = active.map(goalCard).join("");
