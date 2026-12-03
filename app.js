@@ -920,8 +920,10 @@ const drag = { pending: null, timer: null, active: false, task: null, row: null,
 let suppressClick = false;
 
 function beginDrag(row, x, y) {
-  const task = findTask(row.dataset.id);
+  const kind = row.classList.contains("habit") ? "habit" : "task";
+  const task = kind === "habit" ? findHabit(row.dataset.id) : findTask(row.dataset.id);
   if (!task || editingId) return;
+  drag.kind = kind;
   const rect = row.getBoundingClientRect();
   const ghost = row.cloneNode(true);
   ghost.classList.add("drag-ghost");
@@ -944,8 +946,8 @@ function moveDrag(x, y) {
   drag.ghost.style.top = `${y - drag.offsetY}px`;
   clearDropMarks();
   const el = document.elementFromPoint(x, y);
-  const header = el && el.closest("#task-list .section-header");
-  const row = el && el.closest("#task-list .row");
+  const header = drag.kind === "task" && el && el.closest("#task-list .section-header");
+  const row = el && el.closest(drag.kind === "habit" ? "#habit-list .habit" : "#task-list .row");
   if (header) {
     header.classList.add("drop-into");
     drag.target = { sectionId: header.dataset.id };
@@ -968,6 +970,15 @@ function autoScroll() {
 }
 
 function applyDrop(task, target) {
+  if (drag.kind === "habit") {
+    const habits = state.habits;
+    habits.splice(habits.indexOf(task), 1);
+    const other = findHabit(target.taskId);
+    if (!other) return habits.push(task);
+    const i = habits.indexOf(other);
+    habits.splice(target.after ? i + 1 : i, 0, task);
+    return;
+  }
   const tasks = state.tasks;
   tasks.splice(tasks.indexOf(task), 1);
   if (target.sectionId) {
@@ -1002,9 +1013,10 @@ function endDrag(drop) {
   commit();
 }
 
-const draggableRow = (target) => !target.closest("button, textarea") && target.closest("#task-list .row");
+const draggableRow = (target) => !target.closest("button, textarea, a") && target.closest("#task-list .row, #habit-list .habit");
 
-$("task-list").addEventListener("touchstart", (event) => {
+for (const list of [$("task-list"), $("habit-list")]) {
+list.addEventListener("touchstart", (event) => {
   const row = draggableRow(event.target);
   if (!row || event.touches.length > 1) return;
   const t = event.touches[0];
@@ -1013,7 +1025,7 @@ $("task-list").addEventListener("touchstart", (event) => {
   drag.timer = setTimeout(() => beginDrag(row, drag.startX, drag.startY), 350);
 }, { passive: true });
 
-$("task-list").addEventListener("touchmove", (event) => {
+list.addEventListener("touchmove", (event) => {
   const t = event.touches[0];
   if (drag.active) {
     event.preventDefault();
@@ -1024,13 +1036,13 @@ $("task-list").addEventListener("touchmove", (event) => {
   }
 }, { passive: false });
 
-$("task-list").addEventListener("touchend", (event) => {
+list.addEventListener("touchend", (event) => {
   if (drag.active) event.preventDefault();
   endDrag(true);
 });
-$("task-list").addEventListener("touchcancel", () => endDrag(false));
+list.addEventListener("touchcancel", () => endDrag(false));
 
-$("task-list").addEventListener("mousedown", (event) => {
+list.addEventListener("mousedown", (event) => {
   if (event.button !== 0) return;
   const row = draggableRow(event.target);
   if (!row) return;
@@ -1038,6 +1050,7 @@ $("task-list").addEventListener("mousedown", (event) => {
   drag.startX = event.clientX;
   drag.startY = event.clientY;
 });
+}
 document.addEventListener("mousemove", (event) => {
   if (drag.active) {
     event.preventDefault();
