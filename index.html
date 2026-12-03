@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1f1a4a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Focus">
+  <title>Focus</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="app">
+    <section class="focus-card">
+      <div class="focus-row">
+        <span id="focus-icon" class="focus-icon">🌙</span>
+        <div class="focus-text">
+          <div class="caption">TODAY'S FOCUS</div>
+          <div id="focus-time" class="focus-time">0m 00s</div>
+          <div id="focus-message" class="focus-message">Ready when you are</div>
+        </div>
+        <button id="focus-button" class="focus-button">Start</button>
+      </div>
+    </section>
+
+    <nav class="tabs" role="tablist">
+      <button role="tab" data-tab="tasks" class="tab active">Tasks</button>
+      <button role="tab" data-tab="done" class="tab">Memories</button>
+      <button role="tab" data-tab="notes" class="tab">Notes</button>
+      <button id="menu-button" class="menu-button" aria-label="Backup and export">⋯</button>
+    </nav>
+
+    <section id="tab-tasks" class="tab-panel">
+      <form id="add-form" class="add-form" autocomplete="off">
+        <input id="add-input" type="text" placeholder="Add a task. &quot;Today - …&quot; goes to Today" enterkeyhint="done">
+      </form>
+      <div id="task-list"></div>
+    </section>
+
+    <section id="tab-done" class="tab-panel" hidden>
+      <div id="done-list"></div>
+    </section>
+
+    <section id="tab-notes" class="tab-panel" hidden>
+      <textarea id="notes" placeholder="Scratchpad…"></textarea>
+    </section>
+  </main>
+
+  <div id="sheet-backdrop" class="sheet-backdrop" hidden></div>
+  <div id="sheet" class="sheet" hidden></div>
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

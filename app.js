@@ -1,0 +1,741 @@
+"use strict";
+
+const STORAGE_KEY = "focus-app-v1";
+const PALETTE = ["var(--sadness)", "var(--fear)", "var(--anger)", "var(--disgust)", "var(--joy)"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const $ = (id) => document.getElementById(id);
+
+// ---------- State ----------
+
+const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36);
+const pad = (n) => String(n).padStart(2, "0");
+const dayKey = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const parseDay = (key) => {
+  const [y, m, d] = key.split("-").map(Number);
+  return new Date(y, m - 1, d);
+};
+const startOfToday = () => {
+  const d = new Date();
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+};
+
+function defaultState() {
+  return {
+    version: 1,
+    sections: [
+      { id: uid(), name: "Today" },
+      { id: uid(), name: "Inbox" },
+    ],
+    tasks: [],
+    focus: { day: dayKey(), accumulated: 0, runningSince: null, history: {} },
+    activeTask: null,
+    notes: "",
+    todayDay: dayKey(),
+    collapsed: {},
+  };
+}
+
+function loadState() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
+    if (saved && saved.version === 1) return saved;
+  } catch (_) {}
+  return defaultState();
+}
+
+let state = loadState();
+let editingId = null;
+let lastDeleted = null;
+let toastTimer = null;
+
+function save() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+}
+
+// ---------- Sections ----------
+
+const findSection = (name) => state.sections.find((s) => s.name.toLowerCase() === name.toLowerCase());
+const sectionById = (id) => state.sections.find((s) => s.id === id);
+
+function ensureSection(name) {
+  const existing = findSection(name);
+  if (existing) return existing;
+  const section = { id: uid(), name };
+  const lower = name.toLowerCase();
+  if (lower === "today") {
+    state.sections.unshift(section);
+  } else if (lower === "inbox") {
+    const today = state.sections.findIndex((s) => s.name.toLowerCase() === "today");
+    state.sections.splice(today + 1, 0, section);
+  } else {
+    state.sections.push(section);
+  }
+  return section;
+}
+
+function colorFor(sectionId) {
+  const section = sectionById(sectionId);
+  if (!section) return "var(--soft)";
+  if (section.name.toLowerCase() === "today") return "var(--joy)";
+  let hash = 0;
+  for (const ch of section.id) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+  return PALETTE[hash % (PALETTE.length - 1)];
+}
+
+// ---------- Focus & task timers ----------
+
+function focusElapsed() {
+  const f = state.focus;
+  return f.accumulated + (f.runningSince ? (Date.now() - f.runningSince) / 1000 : 0);
+}
+
+function startFocus() {
+  if (!state.focus.runningSince) state.focus.runningSince = Date.now();
+}
+
+function pauseFocus() {
+  const f = state.focus;
+  if (!f.runningSince) return;
+  f.accumulated += (Date.now() - f.runningSince) / 1000;
+  f.runningSince = null;
+  stopTaskTimer();
+}
+
+const findTask = (id) => state.tasks.find((t) => t.id === id);
+
+function taskSeconds(task) {
+  const active = state.activeTask;
+  return task.seconds + (active && active.id === task.id ? (Date.now() - active.since) / 1000 : 0);
+}
+
+function startTaskTimer(task) {
+  stopTaskTimer();
+  state.activeTask = { id: task.id, since: Date.now() };
+  startFocus();
+}
+
+function stopTaskTimer() {
+  const active = state.activeTask;
+  if (!active) return;
+  const task = findTask(active.id);
+  if (task) task.seconds += (Date.now() - active.since) / 1000;
+  state.activeTask = null;
+}
+
+// ---------- Daily rollover ----------
+
+function rollover() {
+  const today = dayKey();
+  let changed = false;
+  const f = state.focus;
+
+  if (f.day !== today) {
+    let total = f.accumulated;
+    if (f.runningSince) {
+      const endOfThatDay = parseDay(f.day).getTime() + 86400000;
+      total += Math.max(0, Math.min(Date.now(), endOfThatDay) - f.runningSince) / 1000;
+      f.runningSince = Math.max(f.runningSince, startOfToday());
+    }
+    if (total >= 1) f.history[f.day] = Math.round(total);
+    f.day = today;
+    f.accumulated = 0;
+    changed = true;
+  }
+
+  if (state.todayDay !== today) {
+    const todaySection = findSection("Today");
+    if (todaySection && state.tasks.some((t) => !t.done && t.sectionId === todaySection.id)) {
+      const d = parseDay(state.todayDay);
+      todaySection.name = `${pad(d.getDate())} ${MONTHS[d.getMonth()]}`;
+    }
+    state.todayDay = today;
+    changed = true;
+  }
+
+  for (const task of state.tasks) {
+    if (!sectionById(task.sectionId)) {
+      task.sectionId = ensureSection("Inbox").id;
+      changed = true;
+    }
+  }
+
+  if (changed) save();
+  return changed;
+}
+
+// ---------- Formatting ----------
+
+function escapeHtml(s) {
+  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+function shortLabel(raw) {
+  try {
+    const url = new URL(raw);
+    const parts = url.pathname.split("/").filter(Boolean);
+    if (url.host.endsWith("atlassian.net") && parts[0] === "browse" && parts[1]) return parts[1];
+    if (url.host === "github.com" && parts.length >= 4 && ["pull", "issues"].includes(parts[2])) return `${parts[1]} #${parts[3]}`;
+    let label = url.host.replace(/^www\./, "") + url.pathname.replace(/\/$/, "");
+    return label.length > 40 ? label.slice(0, 39) + "…" : label;
+  } catch (_) {
+    return raw;
+  }
+}
+
+function renderText(text) {
+  const tokens = [];
+  const keep = (html) => `\u0000${tokens.push(html) - 1}\u0000`;
+  const link = (url, label) => `<a href="${escapeHtml(url)}" target="_blank" rel="noopener">${escapeHtml(label)}</a>`;
+  let s = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => keep(link(url, label)));
+  s = s.replace(/https?:\/\/[^\s<>()\]]+/g, (url) => keep(link(url, shortLabel(url))));
+  s = escapeHtml(s)
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/`([^`]+)`/g, "<code>$1</code>");
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => tokens[Number(i)]);
+}
+
+const plainText = (text) => {
+  const div = document.createElement("div");
+  div.innerHTML = renderText(text);
+  return div.textContent;
+};
+
+function clock(seconds) {
+  const t = Math.floor(seconds);
+  if (t <= 0) return "";
+  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+}
+
+function hoursMinutes(seconds) {
+  const t = Math.floor(seconds);
+  return `${Math.floor(t / 3600)}h ${pad(Math.floor((t % 3600) / 60))}m`;
+}
+
+function focusLabel(seconds) {
+  const t = Math.floor(seconds);
+  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
+  return h > 0 ? `${h}h ${pad(m)}m ${pad(s)}s` : `${m}m ${pad(s)}s`;
+}
+
+function encouragement(seconds, running) {
+  if (!running) return seconds < 60 ? "Ready when you are" : "Paused";
+  if (seconds < 15 * 60) return "Warming up";
+  if (seconds < 60 * 60) return "In the zone";
+  if (seconds < 2 * 3600) return "Making core memories";
+  if (seconds < 4 * 3600) return "Big focus day";
+  return "Legendary focus";
+}
+
+// ---------- Rendering ----------
+
+function render() {
+  renderFocus();
+  renderTasks();
+  renderDone();
+  if (document.activeElement !== $("notes")) $("notes").value = state.notes;
+}
+
+function renderFocus() {
+  const running = Boolean(state.focus.runningSince);
+  const elapsed = focusElapsed();
+  $("focus-time").textContent = focusLabel(elapsed);
+  $("focus-icon").textContent = running ? "🔥" : "🌙";
+  const active = state.activeTask && findTask(state.activeTask.id);
+  $("focus-message").textContent = active ? `Now: ${plainText(active.text)}` : encouragement(elapsed, running);
+  $("focus-button").textContent = running ? "Pause" : "Start";
+  document.querySelector(".focus-card").classList.toggle("running", running);
+}
+
+function renderTasks() {
+  const open = state.tasks.filter((t) => !t.done);
+  const html = state.sections
+    .map((section) => {
+      const tasks = open.filter((t) => t.sectionId === section.id);
+      if (!tasks.length) return "";
+      const collapsed = Boolean(state.collapsed[section.id]);
+      const color = colorFor(section.id);
+      const header = `
+        <button class="section-header ${collapsed ? "collapsed" : ""}" data-action="toggle-section" data-id="${section.id}" style="--c:${color}">
+          <span class="chev">▾</span><span class="section-dot"></span>${escapeHtml(section.name)} <span class="count">${tasks.length}</span>
+        </button>`;
+      return header + (collapsed ? "" : tasks.map((t) => taskRow(t, color)).join(""));
+    })
+    .join("");
+  $("task-list").innerHTML = html || `<div class="empty">Nothing here. Add a task above ✨</div>`;
+
+  const box = document.querySelector(".edit-box");
+  if (box) {
+    box.focus();
+    box.setSelectionRange(box.value.length, box.value.length);
+    autosize(box);
+  }
+}
+
+function taskRow(task, color) {
+  const running = state.activeTask && state.activeTask.id === task.id;
+  const time = clock(taskSeconds(task));
+  const timer = `${running ? "⏸" : "▶"}${time ? " " + time : ""}`;
+  const body = task.id === editingId
+    ? `<textarea class="edit-box" rows="1" data-id="${task.id}">${escapeHtml(task.text)}</textarea>`
+    : `<div class="row-text" data-action="edit">${renderText(task.text)}</div>`;
+  return `
+    <div class="row ${running ? "running" : ""}" data-id="${task.id}" style="--c:${color}">
+      <button class="orb" data-action="complete" aria-label="Complete"></button>
+      ${body}
+      <button class="timer" data-action="timer" ${running ? 'id="active-timer"' : ""} aria-label="Task timer">${timer}</button>
+      <button class="more" data-action="more" aria-label="More">⋯</button>
+    </div>`;
+}
+
+function renderDone() {
+  const done = state.tasks.filter((t) => t.done).sort((a, b) => (b.completedAt || 0) - (a.completedAt || 0));
+  const groups = [];
+  for (const task of done) {
+    const key = task.completedAt ? dayKey(new Date(task.completedAt)) : "earlier";
+    const last = groups[groups.length - 1];
+    if (last && last.key === key) last.tasks.push(task);
+    else groups.push({ key, tasks: [task] });
+  }
+
+  const html = groups
+    .map((group) => {
+      const title = group.key === "earlier"
+        ? "Earlier"
+        : parseDay(group.key).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+      const spent = group.tasks.reduce((sum, t) => sum + t.seconds, 0);
+      const focused = group.key === dayKey() ? focusElapsed() : state.focus.history[group.key] || 0;
+      const bits = [`${group.tasks.length} ${group.tasks.length === 1 ? "task" : "tasks"}`];
+      if (spent >= 60) bits.push(`${hoursMinutes(spent)} on tasks`);
+      if (focused >= 60) bits.push(`${hoursMinutes(focused)} focus`);
+      const rows = group.tasks
+        .map((t) => `
+          <div class="done-row" data-id="${t.id}" data-action="done-more" style="--c:${colorFor(t.sectionId)}">
+            <span class="memory"></span>
+            <span class="done-when">${t.completedAt ? new Date(t.completedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "—"}</span>
+            <span class="row-text">${renderText(t.text)}</span>
+            <span class="done-spent">${clock(t.seconds) || "—"}</span>
+          </div>`)
+        .join("");
+      return `<div class="day-header">${escapeHtml(title)} <span>· ${bits.join(" · ")}</span></div>${rows}`;
+    })
+    .join("");
+  $("done-list").innerHTML = html || `<div class="empty">No memories yet. Finish a task to make one ✨</div>`;
+}
+
+function tick() {
+  if (rollover()) {
+    render();
+    return;
+  }
+  renderFocus();
+  const activeButton = $("active-timer");
+  const active = state.activeTask && findTask(state.activeTask.id);
+  if (activeButton && active) activeButton.textContent = `⏸ ${clock(taskSeconds(active))}`;
+}
+
+// ---------- Sheets & toasts ----------
+
+function openSheet(title, buttons) {
+  const sheet = $("sheet");
+  sheet.innerHTML =
+    (title ? `<div class="sheet-title">${escapeHtml(title)}</div>` : "") +
+    buttons
+      .map((b, i) => b.note
+        ? `<div class="sheet-note">${escapeHtml(b.note)}</div>`
+        : `<button class="sheet-button ${b.danger ? "danger" : ""}" data-index="${i}">${b.html || escapeHtml(b.label)}</button>`)
+      .join("") +
+    `<button class="sheet-button cancel" data-index="cancel">Cancel</button>`;
+  sheet.onclick = (event) => {
+    const button = event.target.closest("[data-index]");
+    if (!button) return;
+    closeSheet();
+    const index = button.dataset.index;
+    if (index !== "cancel") buttons[Number(index)].run();
+  };
+  sheet.hidden = false;
+  $("sheet-backdrop").hidden = false;
+}
+
+function closeSheet() {
+  $("sheet").hidden = true;
+  $("sheet-backdrop").hidden = true;
+}
+
+function toast(message, action) {
+  const el = $("toast");
+  el.innerHTML = `<span>${escapeHtml(message)}</span>${action ? `<button>${escapeHtml(action.label)}</button>` : ""}`;
+  el.hidden = false;
+  if (action) el.querySelector("button").onclick = () => { el.hidden = true; action.run(); };
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (el.hidden = true), action ? 6000 : 2500);
+}
+
+// ---------- Actions ----------
+
+function commit() {
+  save();
+  render();
+}
+
+function addTask(raw) {
+  let text = raw.trim();
+  if (!text) return;
+  let section = ensureSection("Inbox");
+  const match = text.match(/^\s*([^-:]{1,40}?)\s*[-:]\s+(.+)$/);
+  if (match) {
+    const name = match[1].trim();
+    const target = findSection(name) || (name.toLowerCase() === "today" ? ensureSection("Today") : null);
+    if (target) {
+      section = target;
+      text = match[2].trim();
+    }
+  }
+  state.tasks.push({ id: uid(), text, sectionId: section.id, done: false, createdAt: Date.now(), completedAt: null, seconds: 0 });
+  state.collapsed[section.id] = false;
+  commit();
+}
+
+function completeTask(task, orb) {
+  if (state.activeTask && state.activeTask.id === task.id) stopTaskTimer();
+  const finish = () => {
+    task.done = true;
+    task.completedAt = Date.now();
+    commit();
+    toast("Memory saved ✨");
+  };
+  if (orb) {
+    orb.classList.add("pop");
+    setTimeout(finish, 380);
+  } else {
+    finish();
+  }
+}
+
+function reopenTask(task) {
+  task.done = false;
+  task.completedAt = null;
+  if (!sectionById(task.sectionId)) task.sectionId = ensureSection("Inbox").id;
+  commit();
+}
+
+function deleteTask(task) {
+  if (state.activeTask && state.activeTask.id === task.id) stopTaskTimer();
+  const index = state.tasks.indexOf(task);
+  state.tasks.splice(index, 1);
+  lastDeleted = { task, index };
+  commit();
+  toast("Task deleted", { label: "Undo", run: undoDelete });
+}
+
+function undoDelete() {
+  if (!lastDeleted) return;
+  const { task, index } = lastDeleted;
+  lastDeleted = null;
+  if (!sectionById(task.sectionId)) task.sectionId = ensureSection("Inbox").id;
+  state.tasks.splice(Math.min(index, state.tasks.length), 0, task);
+  commit();
+}
+
+function moveTask(task, section) {
+  task.sectionId = section.id;
+  state.collapsed[section.id] = false;
+  commit();
+}
+
+function finishEdit(save = true) {
+  const box = document.querySelector(".edit-box");
+  const task = editingId && findTask(editingId);
+  editingId = null;
+  if (save && box && task) {
+    const text = box.value.replace(/\s*\n\s*/g, " ").trim();
+    if (text) task.text = text;
+  }
+  commit();
+}
+
+function autosize(box) {
+  box.style.height = "auto";
+  box.style.height = box.scrollHeight + "px";
+}
+
+function taskMenu(task) {
+  const running = state.activeTask && state.activeTask.id === task.id;
+  const buttons = [
+    { label: running ? "Pause timer" : "Start timer", run: () => { running ? stopTaskTimer() : startTaskTimer(task); commit(); } },
+    { label: "Edit", run: () => { editingId = task.id; render(); } },
+    { label: "Move to…", run: () => moveMenu(task) },
+    { label: "Mark done", run: () => completeTask(task) },
+    { label: "Delete", danger: true, run: () => deleteTask(task) },
+  ];
+  openSheet(plainText(task.text), buttons);
+}
+
+function moveMenu(task) {
+  const buttons = state.sections
+    .filter((s) => s.id !== task.sectionId)
+    .map((s) => ({
+      html: `<span class="section-dot" style="--c:${colorFor(s.id)}"></span>${escapeHtml(s.name)}`,
+      run: () => moveTask(task, s),
+    }));
+  if (!findSection("Today")) buttons.unshift({ label: "Today", run: () => moveTask(task, ensureSection("Today")) });
+  buttons.push({
+    label: "New section…",
+    run: () => {
+      const name = (prompt("New section name") || "").trim();
+      if (name) moveTask(task, ensureSection(name));
+    },
+  });
+  openSheet("Move to", buttons);
+}
+
+function doneMenu(task) {
+  openSheet(plainText(task.text), [
+    { label: "Mark not done", run: () => reopenTask(task) },
+    { label: "Delete", danger: true, run: () => deleteTask(task) },
+  ]);
+}
+
+function sectionMenu(section) {
+  openSheet(section.name, [
+    {
+      label: "Rename section…",
+      run: () => {
+        const name = (prompt("Section name", section.name) || "").trim();
+        if (name) { section.name = name; commit(); }
+      },
+    },
+    {
+      label: "Delete section (tasks go to Inbox)",
+      danger: true,
+      run: () => {
+        const inbox = ensureSection("Inbox");
+        if (inbox.id === section.id) return;
+        state.tasks.forEach((t) => { if (t.sectionId === section.id) t.sectionId = inbox.id; });
+        state.sections = state.sections.filter((s) => s.id !== section.id);
+        commit();
+      },
+    },
+  ]);
+}
+
+// ---------- Backup & export ----------
+
+function exportMarkdown() {
+  const line = (t) => {
+    let s = `- [${t.done ? "x" : " "}] ${t.text}`;
+    const secs = Math.floor(t.seconds);
+    if (secs > 0) s += ` ⏱ ${Math.floor(secs / 3600)}:${pad(Math.floor((secs % 3600) / 60))}:${pad(secs % 60)}`;
+    if (t.done && t.completedAt) {
+      const d = new Date(t.completedAt);
+      s += ` ✓ ${dayKey(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+    return s;
+  };
+  const parts = ["# Tasks", ""];
+  for (const section of state.sections) {
+    const tasks = state.tasks.filter((t) => !t.done && t.sectionId === section.id);
+    if (tasks.length) parts.push(`## ${section.name}`, "", ...tasks.map(line), "");
+  }
+  const done = state.tasks.filter((t) => t.done).sort((a, b) => (a.completedAt || 0) - (b.completedAt || 0));
+  if (done.length) parts.push("## Done", "", ...done.map(line), "");
+  const days = Object.entries(state.focus.history).sort();
+  if (days.length) parts.push("## Focus", "", ...days.map(([d, s]) => `- ${d}  ${hoursMinutes(s)}`), "");
+  if (state.notes.trim()) parts.push("## Notes", "", state.notes.trim(), "");
+  shareFile(`focus-${dayKey()}.md`, parts.join("\n"), "text/markdown");
+}
+
+function backup() {
+  stopTaskTimer();
+  save();
+  shareFile(`focus-backup-${dayKey()}.json`, JSON.stringify(state, null, 2), "application/json");
+}
+
+async function shareFile(name, content, type) {
+  const file = new File([content], name, { type });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file] });
+      return;
+    } catch (err) {
+      if (err.name === "AbortError") return;
+    }
+  }
+  const url = URL.createObjectURL(file);
+  const a = Object.assign(document.createElement("a"), { href: url, download: name });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function restore() {
+  const input = Object.assign(document.createElement("input"), { type: "file", accept: "application/json,.json" });
+  input.onchange = async () => {
+    const file = input.files[0];
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      if (data.version !== 1 || !Array.isArray(data.tasks)) throw new Error("bad file");
+      if (!confirm(`Replace everything here with this backup (${data.tasks.length} tasks)?`)) return;
+      state = data;
+      rollover();
+      commit();
+      toast("Backup restored");
+    } catch (_) {
+      alert("That file isn't a Focus backup.");
+    }
+  };
+  input.click();
+}
+
+async function appMenu() {
+  let persisted = false;
+  try { persisted = await navigator.storage?.persisted?.(); } catch (_) {}
+  openSheet("Your data stays on this device", [
+    { label: "Export as Markdown", run: exportMarkdown },
+    { label: "Back up (JSON)", run: backup },
+    { label: "Restore from backup…", run: restore },
+    { note: persisted ? "Storage is marked persistent." : "Tip: back up now and then. iOS can clear data for apps you don't open for weeks." },
+  ]);
+}
+
+// ---------- Events ----------
+
+document.querySelector(".tabs").addEventListener("click", (event) => {
+  const tab = event.target.closest(".tab");
+  if (!tab) return;
+  if (editingId) finishEdit();
+  document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t === tab));
+  for (const name of ["tasks", "done", "notes"]) $(`tab-${name}`).hidden = name !== tab.dataset.tab;
+});
+
+$("menu-button").addEventListener("click", appMenu);
+
+$("focus-button").addEventListener("click", () => {
+  state.focus.runningSince ? pauseFocus() : startFocus();
+  commit();
+});
+
+$("add-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  addTask($("add-input").value);
+  $("add-input").value = "";
+});
+
+$("task-list").addEventListener("click", (event) => {
+  if (event.target.closest("a")) return;
+  const header = event.target.closest("[data-action='toggle-section']");
+  if (header) {
+    state.collapsed[header.dataset.id] = !state.collapsed[header.dataset.id];
+    commit();
+    return;
+  }
+  const row = event.target.closest(".row");
+  const action = event.target.closest("[data-action]")?.dataset.action;
+  if (!row || !action) return;
+  const task = findTask(row.dataset.id);
+  if (!task) return;
+  if (action === "complete") completeTask(task, event.target.closest(".orb"));
+  if (action === "timer") {
+    state.activeTask && state.activeTask.id === task.id ? stopTaskTimer() : startTaskTimer(task);
+    commit();
+  }
+  if (action === "more") taskMenu(task);
+  if (action === "edit") {
+    if (editingId) finishEdit();
+    editingId = task.id;
+    render();
+  }
+});
+
+$("task-list").addEventListener("contextmenu", (event) => {
+  const header = event.target.closest("[data-action='toggle-section']");
+  if (!header) return;
+  event.preventDefault();
+  const section = sectionById(header.dataset.id);
+  if (section) sectionMenu(section);
+});
+
+let pressTimer = null;
+$("task-list").addEventListener("touchstart", (event) => {
+  const header = event.target.closest("[data-action='toggle-section']");
+  if (!header) return;
+  pressTimer = setTimeout(() => {
+    pressTimer = "fired";
+    const section = sectionById(header.dataset.id);
+    if (section) sectionMenu(section);
+  }, 550);
+}, { passive: true });
+$("task-list").addEventListener("touchend", (event) => {
+  if (pressTimer === "fired") event.preventDefault();
+  clearTimeout(pressTimer);
+  pressTimer = null;
+});
+$("task-list").addEventListener("touchmove", () => { clearTimeout(pressTimer); pressTimer = null; }, { passive: true });
+
+$("task-list").addEventListener("keydown", (event) => {
+  if (!event.target.classList.contains("edit-box")) return;
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    finishEdit(true);
+  } else if (event.key === "Escape") {
+    finishEdit(false);
+  }
+});
+
+$("task-list").addEventListener("input", (event) => {
+  if (event.target.classList.contains("edit-box")) autosize(event.target);
+});
+
+$("task-list").addEventListener("focusout", (event) => {
+  if (event.target.classList.contains("edit-box") && editingId) finishEdit(true);
+});
+
+$("done-list").addEventListener("click", (event) => {
+  if (event.target.closest("a")) return;
+  const row = event.target.closest("[data-action='done-more']");
+  const task = row && findTask(row.dataset.id);
+  if (task) doneMenu(task);
+});
+
+let notesTimer = null;
+$("notes").addEventListener("input", () => {
+  clearTimeout(notesTimer);
+  notesTimer = setTimeout(() => {
+    state.notes = $("notes").value;
+    save();
+  }, 300);
+});
+
+$("sheet-backdrop").addEventListener("click", closeSheet);
+
+// Tick only while visible, so the app does no work in the background.
+let ticker = null;
+function startTicking() {
+  clearInterval(ticker);
+  ticker = setInterval(tick, 1000);
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    clearInterval(ticker);
+    if (editingId) finishEdit(true);
+    state.notes = $("notes").value;
+    save();
+  } else {
+    state = loadState();
+    rollover();
+    render();
+    startTicking();
+  }
+});
+
+// ---------- Boot ----------
+
+rollover();
+render();
+startTicking();
+navigator.storage?.persist?.().catch(() => {});
+if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+}
