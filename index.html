@@ -31,8 +31,7 @@
     <nav class="tabs" role="tablist">
       <button role="tab" data-tab="tasks" class="tab active">Tasks</button>
       <button role="tab" data-tab="habits" class="tab">Habits</button>
-      <button role="tab" data-tab="done" class="tab">Completed</button>
-      <button role="tab" data-tab="notes" class="tab">Notes</button>
+      <button role="tab" data-tab="routines" class="tab">Routines<span id="routine-badge" class="badge" hidden></span></button>
       <button id="menu-button" class="menu-button" aria-label="Backup and export">⋯</button>
     </nav>
 
@@ -50,12 +49,11 @@
       <div id="habit-list"></div>
     </section>
 
-    <section id="tab-done" class="tab-panel" hidden>
-      <div id="done-list"></div>
-    </section>
-
-    <section id="tab-notes" class="tab-panel" hidden>
-      <textarea id="notes" placeholder="Scratchpad…"></textarea>
+    <section id="tab-routines" class="tab-panel" hidden>
+      <form id="routine-form" class="add-form" autocomplete="off">
+        <input id="routine-input" type="text" placeholder="e.g. Clean fridge every month" enterkeyhint="done">
+      </form>
+      <div id="routine-list"></div>
     </section>
   </main>
 

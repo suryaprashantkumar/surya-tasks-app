@@ -33,6 +33,7 @@ function defaultState() {
     todayDay: dayKey(),
     collapsed: {},
     habits: [],
+    routines: [],
   };
 }
 
@@ -41,6 +42,7 @@ function loadState() {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
     if (saved && saved.version === 1) {
       saved.habits ||= [];
+      saved.routines ||= [];
       return saved;
     }
   } catch (_) {}
@@ -156,6 +158,13 @@ function rollover() {
     changed = true;
   }
 
+  for (const task of state.tasks) {
+    if (task.done && !task.sectionName && sectionById(task.sectionId)) {
+      task.sectionName = sectionById(task.sectionId).name;
+      changed = true;
+    }
+  }
+
   const before = state.sections.length;
   state.sections = state.sections.filter((s) =>
     !/^\d{2} [A-Z][a-z]{2}$/.test(s.name) || state.tasks.some((t) => !t.done && t.sectionId === s.id));
@@ -242,8 +251,7 @@ function render() {
   renderFocus();
   renderTasks();
   renderHabits();
-  renderDone();
-  if (document.activeElement !== $("notes")) $("notes").value = state.notes;
+  renderRoutines();
 }
 
 function renderFocus() {
@@ -271,7 +279,7 @@ function renderTasks() {
       return header + (collapsed ? "" : tasks.map((t) => taskRow(t, color)).join(""));
     })
     .join("");
-  $("task-list").innerHTML = html + (open.length ? "" : `<div class="empty">Nothing here. Add a task above ✨</div>`);
+  $("task-list").innerHTML = html + (open.length ? "" : `<div class="empty">Nothing here. Add a task above ✨</div>`) + renderCompleted();
 
   const box = document.querySelector(".edit-box");
   if (box) {
@@ -297,39 +305,30 @@ function taskRow(task, color) {
     </div>`;
 }
 
-function renderDone() {
+function renderCompleted() {
   const done = state.tasks.filter((t) => t.done).sort((a, b) => (b.completedAt || 0) - (a.completedAt || 0));
-  const groups = [];
-  for (const task of done) {
-    const key = task.completedAt ? dayKey(new Date(task.completedAt)) : "earlier";
-    const last = groups[groups.length - 1];
-    if (last && last.key === key) last.tasks.push(task);
-    else groups.push({ key, tasks: [task] });
-  }
-
-  const html = groups
-    .map((group) => {
-      const title = group.key === "earlier"
-        ? "Earlier"
-        : parseDay(group.key).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" });
-      const spent = group.tasks.reduce((sum, t) => sum + t.seconds, 0);
-      const focused = group.key === dayKey() ? focusElapsed() : state.focus.history[group.key] || 0;
-      const bits = [`${group.tasks.length} ${group.tasks.length === 1 ? "task" : "tasks"}`];
-      if (spent >= 60) bits.push(`${hoursMinutes(spent)} on tasks`);
-      if (focused >= 60) bits.push(`${hoursMinutes(focused)} focus`);
-      const rows = group.tasks
-        .map((t) => `
-          <div class="done-row" data-id="${t.id}" data-action="done-more" style="--c:${colorFor(t.sectionId)}">
-            <span class="memory"></span>
-            <span class="done-when">${t.completedAt ? new Date(t.completedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "—"}</span>
-            <span class="row-text">${renderText(t.text)}</span>
-            <span class="done-spent">${clock(t.seconds) || "—"}</span>
-          </div>`)
-        .join("");
-      return `<div class="day-header">${escapeHtml(title)} <span>· ${bits.join(" · ")}</span></div>${rows}`;
-    })
-    .join("");
-  $("done-list").innerHTML = html || `<div class="empty">Nothing completed yet. Finish a task to see it here ✨</div>`;
+  if (!done.length) return "";
+  const open = state.collapsed.__done === false;
+  const header = `
+    <button class="section-header done-header ${open ? "" : "collapsed"}" data-action="toggle-done" style="--c:var(--soft)">
+      <span class="chev">▾</span><span class="section-dot"></span>Completed <span class="count">${done.length}</span>
+    </button>`;
+  if (!open) return header;
+  return header + done.map((t) => {
+    const when = t.completedAt
+      ? new Date(t.completedAt).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })
+      : "—";
+    const section = t.sectionName || sectionById(t.sectionId)?.name || "—";
+    const spent = clock(t.seconds);
+    return `
+      <div class="done-row" data-id="${t.id}" data-action="done-more" style="--c:${colorFor(t.sectionId)}">
+        <span class="memory"></span>
+        <div class="done-body">
+          <div class="row-text">${renderText(t.text)}</div>
+          <div class="done-meta">${escapeHtml(section)} · ${escapeHtml(when)}${spent ? ` · ⏱ ${spent}` : ""}</div>
+        </div>
+      </div>`;
+  }).join("");
 }
 
 function tick() {
@@ -418,6 +417,7 @@ function completeTask(task, orb) {
   if (state.activeTask && state.activeTask.id === task.id) stopTaskTimer();
   const finish = () => {
     task.done = true;
+    task.sectionName = sectionById(task.sectionId)?.name || "";
     task.completedAt = Date.now();
     commit();
     toast("Completed ✨");
@@ -432,6 +432,7 @@ function completeTask(task, orb) {
 
 function reopenTask(task) {
   task.done = false;
+  delete task.sectionName;
   task.completedAt = null;
   if (!sectionById(task.sectionId)) task.sectionId = ensureSection("Inbox").id;
   commit();
@@ -823,6 +824,167 @@ function moveHabit(habit, delta) {
   commit();
 }
 
+// ---------- Routines ----------
+
+const INTERVALS = [[1, "week"], [2, "week"], [1, "month"], [3, "month"], [6, "month"], [1, "year"]];
+const findRoutine = (id) => state.routines.find((r) => r.id === id);
+let lastDeletedRoutine = null;
+
+function addMonths(d, n) {
+  const first = new Date(d.getFullYear(), d.getMonth() + n, 1);
+  const last = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+  return new Date(first.getFullYear(), first.getMonth(), Math.min(d.getDate(), last));
+}
+
+function addInterval(d, every, unit) {
+  if (unit === "day") return addDays(d, every);
+  if (unit === "week") return addDays(d, every * 7);
+  if (unit === "month") return addMonths(d, every);
+  return addMonths(d, every * 12);
+}
+
+function intervalLabel(every, unit) {
+  if (every === 1) return { day: "Daily", week: "Weekly", month: "Monthly", year: "Yearly" }[unit];
+  return `Every ${every} ${unit}s`;
+}
+
+const routineLast = (r) => (r.history.length ? [...r.history].sort().at(-1) : null);
+const routineNext = (r) => addInterval(parseDay(routineLast(r) || r.start), r.every, r.unit);
+const daysUntil = (d) => Math.round((d - parseDay(dayKey())) / 86400000);
+
+function shortDate(d) {
+  const opts = { day: "numeric", month: "short" };
+  if (d.getFullYear() !== new Date().getFullYear()) opts.year = "numeric";
+  return d.toLocaleDateString(undefined, opts);
+}
+
+function routineStatus(r) {
+  const next = routineNext(r);
+  const days = daysUntil(next);
+  if (days < 0) return { key: "overdue", text: `Overdue ${-days === 1 ? "1 day" : `${-days} days`}`, days, next };
+  if (days === 0) return { key: "overdue", text: "Due today", days, next };
+  if (days <= 7) return { key: "soon", text: days === 1 ? "Due tomorrow" : `Due in ${days} days`, days, next };
+  return { key: "ok", text: `Due ${shortDate(next)}`, days, next };
+}
+
+function renderRoutines() {
+  const list = state.routines
+    .map((r) => ({ r, st: routineStatus(r) }))
+    .sort((a, b) => a.st.days - b.st.days);
+  const due = list.filter((x) => x.st.key === "overdue").length;
+  $("routine-badge").textContent = due;
+  $("routine-badge").hidden = !due;
+  if (!list.length) {
+    $("routine-list").innerHTML = `<div class="empty">Things you do every so often, like<br>"Clean fridge every month" or "Check water heater every year" ✨</div>`;
+    return;
+  }
+  const color = { overdue: "var(--anger)", soon: "var(--joy)", ok: "var(--disgust)" };
+  $("routine-list").innerHTML = list.map(({ r, st }) => {
+    const last = routineLast(r);
+    return `
+      <div class="routine ${st.key}" data-id="${r.id}" style="--c:${color[st.key]}">
+        <button class="orb" data-action="routine-done" aria-label="Done"></button>
+        <div class="routine-body">
+          <div class="routine-name">${escapeHtml(r.name)}</div>
+          <div class="routine-meta">${intervalLabel(r.every, r.unit)} · ${last ? `Last done ${shortDate(parseDay(last))}` : "Not done yet"}</div>
+        </div>
+        <div class="routine-due">${st.text}</div>
+        <button class="more" data-action="routine-more" aria-label="More">⋯</button>
+      </div>`;
+  }).join("");
+}
+
+function parseInterval(text) {
+  const words = { daily: [1, "day"], weekly: [1, "week"], monthly: [1, "month"], yearly: [1, "year"], annually: [1, "year"], quarterly: [3, "month"] };
+  let m = text.match(/\s*[-,]?\s*every\s+(\d+|other)?\s*(day|week|month|year)s?\s*$/i);
+  if (m) return { name: text.slice(0, m.index).trim(), every: m[1] === "other" ? 2 : Number(m[1] || 1), unit: m[2].toLowerCase() };
+  m = text.match(/\s*[-,]?\s*(daily|weekly|monthly|yearly|annually|quarterly)\s*$/i);
+  if (m) {
+    const [every, unit] = words[m[1].toLowerCase()];
+    return { name: text.slice(0, m.index).trim(), every, unit };
+  }
+  return { name: text.trim() };
+}
+
+function pickInterval(title, run) {
+  openSheet(title, [
+    ...INTERVALS.map(([every, unit]) => ({ label: intervalLabel(every, unit), run: () => run(every, unit) })),
+    { label: "Other…", run: () => {
+      const answer = (prompt('How often? e.g. "10 days", "4 months"') || "").trim();
+      const m = answer.match(/^(\d+)\s*(day|week|month|year)s?$/i);
+      if (m) run(Number(m[1]), m[2].toLowerCase());
+      else if (answer) alert("Try something like \"10 days\" or \"4 months\".");
+    } },
+  ]);
+}
+
+function addRoutine(raw) {
+  const parsed = parseInterval(raw);
+  if (!parsed.name) return;
+  const create = (every, unit) => {
+    state.routines.push({ id: uid(), name: parsed.name, every, unit, start: dayKey(), history: [] });
+    commit();
+  };
+  if (parsed.unit) create(parsed.every, parsed.unit);
+  else pickInterval(`How often for "${parsed.name}"?`, create);
+}
+
+function markRoutineDone(r, key = dayKey()) {
+  if (r.history.includes(key)) return toast("Already logged for that day");
+  r.history.push(key);
+  commit();
+  toast(`Next: ${shortDate(routineNext(r))}`, { label: "Undo", run: () => {
+    r.history = r.history.filter((k) => k !== key);
+    commit();
+  } });
+}
+
+function pickDate(run) {
+  const input = Object.assign(document.createElement("input"), { type: "date", max: dayKey() });
+  input.style.cssText = "position:fixed;left:0;bottom:0;opacity:0;width:1px;height:1px";
+  document.body.appendChild(input);
+  input.addEventListener("change", () => {
+    if (input.value) run(input.value);
+    input.remove();
+  });
+  input.addEventListener("blur", () => setTimeout(() => input.remove(), 1500));
+  try { input.showPicker(); } catch (_) { input.focus(); input.click(); }
+}
+
+function routineMenu(r) {
+  const history = [...r.history].sort().reverse();
+  openSheet(r.name, [
+    { label: "Done on another day…", run: () => pickDate((key) => markRoutineDone(r, key)) },
+    { label: `How often (now ${intervalLabel(r.every, r.unit).toLowerCase()})`, run: () => pickInterval("How often?", (every, unit) => {
+      Object.assign(r, { every, unit });
+      commit();
+    }) },
+    { label: "Rename", run: () => {
+      const name = (prompt("Routine name", r.name) || "").trim();
+      if (name) { r.name = name; commit(); }
+    } },
+    { label: `History (${history.length})`, run: () => openSheet(`${r.name}: history`, [
+      ...(history.length ? history.slice(0, 24).map((k) => ({ note: parseDay(k).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" }) })) : [{ note: "Not done yet." }]),
+      ...(history.length ? [{ label: "Remove the latest entry", danger: true, run: () => {
+        r.history = r.history.filter((k) => k !== history[0]);
+        commit();
+      } }] : []),
+    ]) },
+    { label: "Delete", danger: true, run: () => {
+      const index = state.routines.indexOf(r);
+      state.routines.splice(index, 1);
+      lastDeletedRoutine = { r, index };
+      commit();
+      toast("Routine deleted", { label: "Undo", run: () => {
+        if (!lastDeletedRoutine) return;
+        state.routines.splice(Math.min(lastDeletedRoutine.index, state.routines.length), 0, lastDeletedRoutine.r);
+        lastDeletedRoutine = null;
+        commit();
+      } });
+    } },
+  ]);
+}
+
 // ---------- Backup & export ----------
 
 function exportMarkdown() {
@@ -850,6 +1012,14 @@ function exportMarkdown() {
     for (const h of state.habits) {
       const st = habitStats(h);
       parts.push(`- ${h.name} (${h.perWeek === 7 ? "daily" : `${h.perWeek}x/week`}): ${st.total} days, best streak ${st.best} ${st.unit}`);
+    }
+    parts.push("");
+  }
+  if (state.routines.length) {
+    parts.push("## Routines", "");
+    for (const r of state.routines) {
+      const last = routineLast(r);
+      parts.push(`- ${r.name} (${intervalLabel(r.every, r.unit).toLowerCase()}): last done ${last || "never"}, next ${dayKey(routineNext(r))}`);
     }
     parts.push("");
   }
@@ -889,9 +1059,10 @@ function restore() {
     try {
       const data = JSON.parse(await file.text());
       if (data.version !== 1 || !Array.isArray(data.tasks)) throw new Error("bad file");
-      if (!confirm(`Replace everything here with this backup (${data.tasks.length} tasks)?`)) return;
+      if (!confirm(`Replace everything here with this backup (${data.tasks.length} tasks, ${(data.habits || []).length} habits, ${(data.routines || []).length} routines)?`)) return;
       state = data;
       state.habits ||= [];
+      state.routines ||= [];
       rollover();
       commit();
       toast("Backup restored");
@@ -907,9 +1078,10 @@ async function appMenu() {
   try { persisted = await navigator.storage?.persisted?.(); } catch (_) {}
   openSheet("Your data stays on this device", [
     { label: "Export as Markdown", run: exportMarkdown },
-    { label: "Back up (JSON)", run: backup },
+    { label: "Back up everything (JSON)", run: backup },
     { label: "Restore from backup…", run: restore },
     { label: "Apple Reminders setup", run: () => openSheet("Apple Reminders setup", SHORTCUT_STEPS.map((note) => ({ note }))) },
+    { note: "The backup has all your tasks (open and completed), habits with their full history, routines and focus time." },
     { note: persisted ? "Storage is marked persistent." : "Tip: back up now and then. iOS can clear data for apps you don't open for weeks." },
   ]);
 }
@@ -946,7 +1118,7 @@ function moveDrag(x, y) {
   drag.ghost.style.top = `${y - drag.offsetY}px`;
   clearDropMarks();
   const el = document.elementFromPoint(x, y);
-  const header = drag.kind === "task" && el && el.closest("#task-list .section-header");
+  const header = drag.kind === "task" && el && el.closest("#task-list .section-header:not(.done-header)");
   const row = el && el.closest(drag.kind === "habit" ? "#habit-list .habit" : "#task-list .row");
   if (header) {
     header.classList.add("drop-into");
@@ -1077,7 +1249,7 @@ document.querySelector(".tabs").addEventListener("click", (event) => {
   if (!tab) return;
   if (editingId) finishEdit();
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t === tab));
-  for (const name of ["tasks", "habits", "done", "notes"]) $(`tab-${name}`).hidden = name !== tab.dataset.tab;
+  for (const name of ["tasks", "habits", "routines"]) $(`tab-${name}`).hidden = name !== tab.dataset.tab;
   if (tab.dataset.tab === "habits") renderHabits();
 });
 
@@ -1096,6 +1268,17 @@ $("add-form").addEventListener("submit", (event) => {
 
 $("task-list").addEventListener("click", (event) => {
   if (event.target.closest("a")) return;
+  if (event.target.closest("[data-action='toggle-done']")) {
+    state.collapsed.__done = state.collapsed.__done === false;
+    commit();
+    return;
+  }
+  const doneRow = event.target.closest("[data-action='done-more']");
+  if (doneRow) {
+    const task = findTask(doneRow.dataset.id);
+    if (task) doneMenu(task);
+    return;
+  }
   const header = event.target.closest("[data-action='toggle-section']");
   if (header) {
     state.collapsed[header.dataset.id] = !state.collapsed[header.dataset.id];
@@ -1189,20 +1372,23 @@ $("habit-list").addEventListener("click", (event) => {
   if (action.dataset.action === "habit-more") habitMenu(habit);
 });
 
-$("done-list").addEventListener("click", (event) => {
-  if (event.target.closest("a")) return;
-  const row = event.target.closest("[data-action='done-more']");
-  const task = row && findTask(row.dataset.id);
-  if (task) doneMenu(task);
+$("routine-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  addRoutine($("routine-input").value);
+  $("routine-input").value = "";
 });
 
-let notesTimer = null;
-$("notes").addEventListener("input", () => {
-  clearTimeout(notesTimer);
-  notesTimer = setTimeout(() => {
-    state.notes = $("notes").value;
-    save();
-  }, 300);
+$("routine-list").addEventListener("click", (event) => {
+  const row = event.target.closest(".routine");
+  const action = event.target.closest("[data-action]")?.dataset.action;
+  const r = row && findRoutine(row.dataset.id);
+  if (!r || !action) return;
+  if (action === "routine-done") {
+    const orb = event.target.closest(".orb");
+    orb.classList.add("pop");
+    setTimeout(() => markRoutineDone(r), 380);
+  }
+  if (action === "routine-more") routineMenu(r);
 });
 
 $("sheet-backdrop").addEventListener("click", closeSheet);
@@ -1217,7 +1403,6 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     clearInterval(ticker);
     if (editingId) finishEdit(true);
-    state.notes = $("notes").value;
     save();
   } else {
     state = loadState();

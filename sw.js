@@ -1,4 +1,4 @@
-const CACHE = "focus-v11";
+const CACHE = "focus-v12";
 const FILES = [
   "./",
   "index.html",
