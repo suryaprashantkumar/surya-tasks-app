@@ -109,23 +109,68 @@ function pauseFocus() {
 
 const findTask = (id) => state.tasks.find((t) => t.id === id);
 
-function taskSeconds(task) {
+const liveSeconds = (id) => {
   const active = state.activeTask;
-  return task.seconds + (active && active.id === task.id ? (Date.now() - active.since) / 1000 : 0);
+  return active && active.id === id ? (Date.now() - active.since) / 1000 : 0;
+};
+const isRunning = (id) => Boolean(state.activeTask && state.activeTask.id === id);
+const taskSeconds = (task) => task.seconds + liveSeconds(task.id);
+const habitTodaySeconds = (h) => ((h.seconds || {})[dayKey()] || 0) + liveSeconds(h.id);
+const routinePendingSeconds = (r) => (r.pending || 0) + liveSeconds(r.id);
+
+function activeItem() {
+  const active = state.activeTask;
+  if (!active) return null;
+  if (active.kind === "habit") return { kind: "habit", item: findHabit(active.id) };
+  if (active.kind === "routine") return { kind: "routine", item: findRoutine(active.id) };
+  return { kind: "task", item: findTask(active.id) };
 }
 
-function startTaskTimer(task) {
+function activeLabel() {
+  const a = activeItem();
+  if (!a || !a.item) return null;
+  return a.kind === "task" ? plainText(a.item.text) : a.item.name;
+}
+
+function activeSeconds() {
+  const a = activeItem();
+  if (!a || !a.item) return 0;
+  if (a.kind === "habit") return habitTodaySeconds(a.item);
+  if (a.kind === "routine") return routinePendingSeconds(a.item);
+  return taskSeconds(a.item);
+}
+
+function startTimer(kind, item) {
   stopTaskTimer();
-  state.activeTask = { id: task.id, since: Date.now() };
+  state.activeTask = { kind, id: item.id, since: Date.now() };
   startFocus();
+}
+
+const startTaskTimer = (task) => startTimer("task", task);
+
+function toggleTimer(kind, item) {
+  isRunning(item.id) ? stopTaskTimer() : startTimer(kind, item);
+  commit();
 }
 
 function stopTaskTimer() {
   const active = state.activeTask;
   if (!active) return;
-  const task = findTask(active.id);
-  if (task) task.seconds += (Date.now() - active.since) / 1000;
+  const elapsed = (Date.now() - active.since) / 1000;
   state.activeTask = null;
+  if (active.kind === "habit") {
+    const habit = findHabit(active.id);
+    if (!habit) return;
+    habit.seconds ||= {};
+    const key = dayKey(new Date(active.since));
+    habit.seconds[key] = (habit.seconds[key] || 0) + elapsed;
+  } else if (active.kind === "routine") {
+    const routine = findRoutine(active.id);
+    if (routine) routine.pending = (routine.pending || 0) + elapsed;
+  } else {
+    const task = findTask(active.id);
+    if (task) task.seconds += elapsed;
+  }
 }
 
 // ---------- Daily rollover ----------
@@ -259,8 +304,8 @@ function renderFocus() {
   const elapsed = focusElapsed();
   $("focus-time").textContent = focusLabel(elapsed);
   $("focus-icon").textContent = running ? "🔥" : "🌙";
-  const active = state.activeTask && findTask(state.activeTask.id);
-  $("focus-message").textContent = active ? `Now: ${plainText(active.text)}` : encouragement(elapsed, running);
+  const label = activeLabel();
+  $("focus-message").textContent = label ? `Now: ${label}` : encouragement(elapsed, running);
   $("focus-button").textContent = running ? "Pause" : "Start";
   document.querySelector(".focus-card").classList.toggle("running", running);
 }
@@ -339,8 +384,7 @@ function tick() {
   }
   renderFocus();
   const activeButton = $("active-timer");
-  const active = state.activeTask && findTask(state.activeTask.id);
-  if (activeButton && active) activeButton.textContent = `⏸ ${clock(taskSeconds(active))}`;
+  if (activeButton && activeItem()?.item) activeButton.textContent = `⏸ ${clock(activeSeconds())}`;
 }
 
 // ---------- Sheets & toasts ----------
@@ -634,15 +678,17 @@ function renderHabits() {
     }).join("");
     const goal = h.perWeek === 7 ? "Daily" : `${Math.min(st.weekCount, h.perWeek)}/${h.perWeek} this week${st.weekCount >= h.perWeek ? " ✓" : ""}`;
     const unit = (n) => `${n} ${st.unit === "days" ? (n === 1 ? "day" : "days") : (n === 1 ? "week" : "weeks")}`;
+    const running = isRunning(h.id);
+    const time = clock(habitTodaySeconds(h));
     return `
-      <div class="habit ${doneToday ? "done" : ""}" data-id="${h.id}" style="--c:${habitColor(h)}">
+      <div class="habit ${doneToday ? "done" : ""} ${running ? "running" : ""}" data-id="${h.id}" style="--c:${habitColor(h)}">
         <div class="habit-top">
           <button class="orb ${doneToday ? "filled" : ""}" data-action="today" aria-label="Done today"></button>
           <div class="habit-name">${escapeHtml(h.name)}</div>
-          <span class="habit-goal">${goal}</span>
+          <button class="timer" data-action="habit-timer" ${running ? 'id="active-timer"' : ""} aria-label="Habit timer">${running ? "⏸" : "▶"}${time ? " " + time : ""}</button>
           <button class="more" data-action="habit-more" aria-label="More">⋯</button>
         </div>
-        <div class="week">${dots}</div>
+        <div class="week">${dots}<span class="habit-goal">${goal}</span></div>
         <div class="habit-stats">
           <div><b>${unit(st.current)}</b><span>Current Streak</span></div>
           <div><b>${unit(st.best)}</b><span>Longest Streak</span></div>
@@ -671,7 +717,7 @@ function summaryRange() {
 function periodStats(habits, start, end) {
   const tomorrow = addDays(parseDay(dayKey()), 1);
   const stop = end < tomorrow ? end : tomorrow;
-  let checkins = 0, active = 0, expected = 0;
+  let checkins = 0, active = 0, expected = 0, seconds = 0;
   const byMonth = new Array(12).fill(0);
   for (let d = start; d < stop; d = addDays(d, 1)) {
     const key = dayKey(d);
@@ -679,11 +725,12 @@ function periodStats(habits, start, end) {
     checkins += n;
     if (n) active++;
     byMonth[d.getMonth()] += n;
+    seconds += habits.reduce((sum, h) => sum + ((h.seconds || {})[key] || 0), 0);
     expected += habits.reduce((sum, h) => sum + h.perWeek / 7, 0);
   }
   const completion = expected ? Math.min(100, Math.round((checkins / expected) * 100)) : 0;
   const bestMonth = byMonth.some(Boolean) ? byMonth.indexOf(Math.max(...byMonth)) : -1;
-  return { checkins, active, completion, bestMonth };
+  return { checkins, active, completion, bestMonth, seconds };
 }
 
 function dayCell(habits, d, today, withNumber) {
@@ -719,6 +766,7 @@ function summaryCard(title, color, habits, range) {
     [single ? "Days Done" : "Check-ins", st.checkins],
     ...(single ? [] : [["Active Days", st.active]]),
     ["Completion", `${st.completion}%`],
+    ...(st.seconds >= 60 ? [["Time", hoursMinutes(st.seconds)]] : []),
     ...(summary.mode === "year" ? [["Best Month", st.bestMonth >= 0 ? MONTHS[st.bestMonth] : "—"]] : []),
   ];
   return `
@@ -803,6 +851,7 @@ function habitMenu(habit) {
     { label: "Move down", run: () => moveHabit(habit, 1) },
     { label: "Delete", danger: true, run: () => {
       const index = state.habits.indexOf(habit);
+      if (isRunning(habit.id)) stopTaskTimer();
       state.habits.splice(index, 1);
       lastDeletedHabit = { habit, index };
       commit();
@@ -882,13 +931,13 @@ function renderRoutines() {
   $("routine-list").innerHTML = list.map(({ r, st }) => {
     const last = routineLast(r);
     return `
-      <div class="routine ${st.key}" data-id="${r.id}" style="--c:${color[st.key]}">
+      <div class="routine ${st.key} ${isRunning(r.id) ? "running" : ""}" data-id="${r.id}" style="--c:${color[st.key]}">
         <button class="orb" data-action="routine-done" aria-label="Done"></button>
         <div class="routine-body">
           <div class="routine-name">${escapeHtml(r.name)}</div>
-          <div class="routine-meta">${intervalLabel(r.every, r.unit)} · ${last ? `Last done ${shortDate(parseDay(last))}` : "Not done yet"}</div>
+          <div class="routine-meta"><span class="routine-due">${st.text}</span> · ${intervalLabel(r.every, r.unit)} · ${last ? `Last done ${shortDate(parseDay(last))}` : "Not done yet"}</div>
         </div>
-        <div class="routine-due">${st.text}</div>
+        <button class="timer" data-action="routine-timer" ${isRunning(r.id) ? 'id="active-timer"' : ""} aria-label="Routine timer">${isRunning(r.id) ? "⏸" : "▶"}${clock(routinePendingSeconds(r)) ? " " + clock(routinePendingSeconds(r)) : ""}</button>
         <button class="more" data-action="routine-more" aria-label="More">⋯</button>
       </div>`;
   }).join("");
@@ -931,10 +980,20 @@ function addRoutine(raw) {
 
 function markRoutineDone(r, key = dayKey()) {
   if (r.history.includes(key)) return toast("Already logged for that day");
+  if (isRunning(r.id)) stopTaskTimer();
+  const spent = r.pending || 0;
   r.history.push(key);
+  r.spent ||= {};
+  if (spent) r.spent[key] = (r.spent[key] || 0) + spent;
+  r.pending = 0;
   commit();
   toast(`Next: ${shortDate(routineNext(r))}`, { label: "Undo", run: () => {
     r.history = r.history.filter((k) => k !== key);
+    if (spent) {
+      r.spent[key] -= spent;
+      if (r.spent[key] < 1) delete r.spent[key];
+      r.pending = (r.pending || 0) + spent;
+    }
     commit();
   } });
 }
@@ -964,7 +1023,7 @@ function routineMenu(r) {
       if (name) { r.name = name; commit(); }
     } },
     { label: `History (${history.length})`, run: () => openSheet(`${r.name}: history`, [
-      ...(history.length ? history.slice(0, 24).map((k) => ({ note: parseDay(k).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" }) })) : [{ note: "Not done yet." }]),
+      ...(history.length ? history.slice(0, 24).map((k) => ({ note: parseDay(k).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" }) + ((r.spent || {})[k] >= 1 ? ` · ⏱ ${clock(r.spent[k])}` : "") })) : [{ note: "Not done yet." }]),
       ...(history.length ? [{ label: "Remove the latest entry", danger: true, run: () => {
         r.history = r.history.filter((k) => k !== history[0]);
         commit();
@@ -972,6 +1031,7 @@ function routineMenu(r) {
     ]) },
     { label: "Delete", danger: true, run: () => {
       const index = state.routines.indexOf(r);
+      if (isRunning(r.id)) stopTaskTimer();
       state.routines.splice(index, 1);
       lastDeletedRoutine = { r, index };
       commit();
@@ -1011,7 +1071,7 @@ function exportMarkdown() {
     parts.push("## Habits", "");
     for (const h of state.habits) {
       const st = habitStats(h);
-      parts.push(`- ${h.name} (${h.perWeek === 7 ? "daily" : `${h.perWeek}x/week`}): ${st.total} days, best streak ${st.best} ${st.unit}`);
+      parts.push(`- ${h.name} (${h.perWeek === 7 ? "daily" : `${h.perWeek}x/week`}): ${st.total} days, best streak ${st.best} ${st.unit}${Object.values(h.seconds || {}).reduce((a, b) => a + b, 0) >= 60 ? `, ${hoursMinutes(Object.values(h.seconds).reduce((a, b) => a + b, 0))} total` : ""}`);
     }
     parts.push("");
   }
@@ -1370,6 +1430,7 @@ $("habit-list").addEventListener("click", (event) => {
   if (action.dataset.action === "today") toggleHabitDay(habit, dayKey());
   if (action.dataset.action === "day") toggleHabitDay(habit, action.dataset.day);
   if (action.dataset.action === "habit-more") habitMenu(habit);
+  if (action.dataset.action === "habit-timer") toggleTimer("habit", habit);
 });
 
 $("routine-form").addEventListener("submit", (event) => {
@@ -1389,6 +1450,7 @@ $("routine-list").addEventListener("click", (event) => {
     setTimeout(() => markRoutineDone(r), 380);
   }
   if (action === "routine-more") routineMenu(r);
+  if (action === "routine-timer") toggleTimer("routine", r);
 });
 
 $("sheet-backdrop").addEventListener("click", closeSheet);
