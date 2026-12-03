@@ -32,6 +32,7 @@
       <button role="tab" data-tab="tasks" class="tab active">Tasks</button>
       <button role="tab" data-tab="habits" class="tab">Habits</button>
       <button role="tab" data-tab="routines" class="tab">Routines<span id="routine-badge" class="badge" hidden></span></button>
+      <button role="tab" data-tab="goals" class="tab">Goals</button>
       <button id="menu-button" class="menu-button" aria-label="Backup and export">⋯</button>
     </nav>
 
@@ -54,6 +55,12 @@
         <input id="routine-input" type="text" placeholder="e.g. Clean fridge every month" enterkeyhint="done">
       </form>
       <div id="routine-list"></div>
+    </section>
+    <section id="tab-goals" class="tab-panel" hidden>
+      <form id="goal-form" class="add-form" autocomplete="off">
+        <input id="goal-input" type="text" placeholder="Add a goal, e.g. Get promoted" enterkeyhint="done">
+      </form>
+      <div id="goal-list"></div>
     </section>
   </main>
 

@@ -34,6 +34,7 @@ function defaultState() {
     collapsed: {},
     habits: [],
     routines: [],
+    goals: [],
   };
 }
 
@@ -43,6 +44,7 @@ function loadState() {
     if (saved && saved.version === 1) {
       saved.habits ||= [];
       saved.routines ||= [];
+      saved.goals ||= [];
       return saved;
     }
   } catch (_) {}
@@ -297,6 +299,7 @@ function render() {
   renderTasks();
   renderHabits();
   renderRoutines();
+  renderGoals();
 }
 
 function renderFocus() {
@@ -340,7 +343,7 @@ function taskRow(task, color) {
   const timer = `${running ? "⏸" : "▶"}${time ? " " + time : ""}`;
   const body = task.id === editingId
     ? `<textarea class="edit-box" rows="1" data-id="${task.id}">${escapeHtml(task.text)}</textarea>`
-    : `<div class="row-text" data-action="edit">${renderText(task.text)}</div>`;
+    : `<div class="row-text" data-action="edit">${renderText(task.text)}${goalChip(task)}</div>`;
   return `
     <div class="row ${running ? "running" : ""}" data-id="${task.id}" style="--c:${color}">
       <button class="orb" data-action="complete" aria-label="Complete"></button>
@@ -463,8 +466,9 @@ function completeTask(task, orb) {
     task.done = true;
     task.sectionName = sectionById(task.sectionId)?.name || "";
     task.completedAt = Date.now();
+    const achieved = syncStepFromTask(task);
     commit();
-    toast("Completed ✨");
+    toast(achieved ? `🏆 Goal achieved: ${achieved.name}` : "Completed ✨");
   };
   if (orb) {
     orb.classList.add("pop");
@@ -479,6 +483,7 @@ function reopenTask(task) {
   delete task.sectionName;
   task.completedAt = null;
   if (!sectionById(task.sectionId)) task.sectionId = ensureSection("Inbox").id;
+  syncStepFromTask(task);
   commit();
 }
 
@@ -998,8 +1003,8 @@ function markRoutineDone(r, key = dayKey()) {
   } });
 }
 
-function pickDate(run) {
-  const input = Object.assign(document.createElement("input"), { type: "date", max: dayKey() });
+function pickDate(run, { max = dayKey(), min = "", value = "" } = {}) {
+  const input = Object.assign(document.createElement("input"), { type: "date", max, min, value });
   input.style.cssText = "position:fixed;left:0;bottom:0;opacity:0;width:1px;height:1px";
   document.body.appendChild(input);
   input.addEventListener("change", () => {
@@ -1045,6 +1050,242 @@ function routineMenu(r) {
   ]);
 }
 
+// ---------- Goals ----------
+
+const findGoal = (id) => state.goals.find((g) => g.id === id);
+let focusStepGoal = null;
+let lastDeletedGoal = null;
+
+function goalColor(goal) {
+  let hash = 0;
+  for (const ch of goal.id) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+  return PALETTE[hash % (PALETTE.length - 1)];
+}
+
+function goalChip(task) {
+  const goal = task.link && findGoal(task.link.goalId);
+  return goal ? ` <span class="goal-chip" style="--c:${goalColor(goal)}">🎯 ${escapeHtml(goal.name)}</span>` : "";
+}
+
+const goalHabits = (g) => (g.habits || []).map(findHabit).filter(Boolean);
+
+function goalProgress(g) {
+  const done = g.steps.filter((s) => s.done).length;
+  const habits = goalHabits(g);
+  let pct = 0;
+  if (g.achievedAt) pct = 100;
+  else if (g.steps.length) pct = Math.round((done / g.steps.length) * 100);
+  else if (habits.length) pct = periodStats(habits, parseDay(dayKey(new Date(g.createdAt))), addDays(parseDay(dayKey()), 1)).completion;
+  return { done, total: g.steps.length, pct, byHabits: !g.steps.length && habits.length > 0 };
+}
+
+function checkAchieved(g) {
+  const { done, total } = goalProgress(g);
+  if (total && done === total && !g.achievedAt) {
+    g.achievedAt = Date.now();
+    return g;
+  }
+  if (done < total && g.achievedAt && !g.manual) g.achievedAt = null;
+  return null;
+}
+
+function syncStepFromTask(task) {
+  const goal = task.link && findGoal(task.link.goalId);
+  const step = goal && goal.steps.find((s) => s.id === task.link.stepId);
+  if (!step) return null;
+  step.done = task.done;
+  step.doneAt = task.done ? Date.now() : null;
+  return checkAchieved(goal);
+}
+
+function dueText(g) {
+  if (!g.due) return "";
+  const days = daysUntil(parseDay(g.due));
+  const when = `By ${shortDate(parseDay(g.due))}`;
+  if (g.achievedAt) return when;
+  if (days < 0) return `<span class="late">${when} · ${-days === 1 ? "1 day" : `${-days} days`} late</span>`;
+  if (days === 0) return `<span class="late">Due today</span>`;
+  return `${when} · ${days === 1 ? "1 day" : `${days} days`} left`;
+}
+
+function goalCard(g) {
+  const { done, total, pct } = goalProgress(g);
+  const open = g.open !== false && !g.achievedAt ? true : g.open === true;
+  const habits = goalHabits(g);
+  const progress = goalProgress(g);
+  const meta = [total ? `${done} of ${total} steps` : progress.byHabits ? `Habits kept ${pct}% since ${shortDate(new Date(g.createdAt))}` : "No steps yet", g.achievedAt ? `Achieved ${shortDate(new Date(g.achievedAt))}` : dueText(g)].filter(Boolean).join(" · ");
+  const steps = open ? `
+    <div class="steps">
+      ${g.steps.map((st) => `
+        <div class="step ${st.done ? "done" : ""}" data-step="${st.id}">
+          <button class="step-check" data-action="step-toggle" aria-label="Done">${st.done ? "✓" : ""}</button>
+          <div class="step-text">${renderText(st.text)}</div>
+          <button class="more" data-action="step-more" aria-label="More">⋯</button>
+        </div>`).join("")}
+      ${g.achievedAt ? "" : `<form class="step-form" data-goal="${g.id}" autocomplete="off"><input class="step-input" type="text" placeholder="Add a step" enterkeyhint="done"></form>`}
+    </div>` : "";
+  const habitRows = habits.length ? `
+    <div class="goal-habits">${habits.map((h) => {
+      const st = habitStats(h);
+      const doneToday = Boolean(h.days[dayKey()]);
+      const week = h.perWeek === 7 ? `${st.current} ${st.current === 1 ? "day" : "days"} streak` : `${Math.min(st.weekCount, h.perWeek)}/${h.perWeek} this week · ${st.current} ${st.current === 1 ? "week" : "weeks"} streak`;
+      return `<div class="goal-habit" data-habit="${h.id}" style="--c:${habitColor(h)}">
+        <button class="orb ${doneToday ? "filled" : ""}" data-action="goal-habit-today" aria-label="Done today"></button>
+        <span class="goal-habit-name">${escapeHtml(h.name)}</span>
+        <span class="goal-habit-stat">${week}</span>
+      </div>`;
+    }).join("")}</div>` : "";
+  return `
+    <div class="goal ${g.achievedAt ? "achieved" : ""}" data-id="${g.id}" style="--c:${goalColor(g)}">
+      <div class="goal-top" data-action="goal-toggle">
+        <span class="chev ${open ? "" : "shut"}">▾</span>
+        <div class="goal-name">${g.achievedAt ? "🏆 " : ""}${escapeHtml(g.name)}</div>
+        <span class="goal-pct">${pct}%</span>
+        <button class="more" data-action="goal-more" aria-label="More">⋯</button>
+      </div>
+      <div class="bar"><span style="width:${pct}%"></span></div>
+      <div class="goal-meta">${meta}</div>
+      ${habitRows}
+      ${steps}
+    </div>`;
+}
+
+function renderGoals() {
+  const active = state.goals.filter((g) => !g.achievedAt);
+  const achieved = state.goals.filter((g) => g.achievedAt).sort((a, b) => b.achievedAt - a.achievedAt);
+  let html = active.map(goalCard).join("");
+  if (!state.goals.length) html = `<div class="empty">Big things you're working towards.<br>Add a goal, then break it into steps ✨</div>`;
+  else if (!active.length) html = `<div class="empty">All goals achieved. Add a new one ✨</div>`;
+  if (achieved.length) {
+    const open = state.collapsed.__achieved === false;
+    html += `<button class="section-header ${open ? "" : "collapsed"}" data-action="toggle-achieved" style="--c:var(--joy)">
+      <span class="chev">▾</span><span class="section-dot"></span>Achieved <span class="count">${achieved.length}</span></button>`;
+    if (open) html += achieved.map(goalCard).join("");
+  }
+  $("goal-list").innerHTML = html;
+  if (focusStepGoal) {
+    const input = document.querySelector(`.step-form[data-goal="${focusStepGoal}"] .step-input`);
+    focusStepGoal = null;
+    input?.focus();
+  }
+}
+
+function addGoal(raw) {
+  const name = raw.trim();
+  if (!name) return;
+  const goal = { id: uid(), name, due: null, steps: [], createdAt: Date.now(), achievedAt: null, open: true };
+  state.goals.push(goal);
+  focusStepGoal = goal.id;
+  commit();
+}
+
+function addStep(goal, raw) {
+  const text = raw.trim();
+  if (!text) return;
+  goal.steps.push({ id: uid(), text, done: false, doneAt: null });
+  if (goal.achievedAt && !goal.manual) goal.achievedAt = null;
+  focusStepGoal = goal.id;
+  commit();
+}
+
+function toggleStep(goal, step) {
+  step.done = !step.done;
+  step.doneAt = step.done ? Date.now() : null;
+  for (const task of state.tasks) {
+    if (task.link?.stepId !== step.id || task.done === step.done) continue;
+    if (isRunning(task.id)) stopTaskTimer();
+    task.done = step.done;
+    task.completedAt = step.done ? Date.now() : null;
+    task.sectionName = step.done ? sectionById(task.sectionId)?.name || "" : undefined;
+  }
+  const achieved = checkAchieved(goal);
+  commit();
+  if (achieved) toast(`🏆 Goal achieved: ${goal.name}`);
+}
+
+function stepMenu(goal, step) {
+  const index = goal.steps.indexOf(step);
+  const linked = state.tasks.find((t) => t.link?.stepId === step.id && !t.done);
+  openSheet(plainText(step.text), [
+    linked
+      ? { note: "This step is in your Tasks. Finishing the task ticks this step." }
+      : { label: "Add to Today's tasks", run: () => {
+          const section = ensureSection("Today");
+          state.tasks.push({ id: uid(), text: step.text, sectionId: section.id, done: false, createdAt: Date.now(), completedAt: null, seconds: 0, link: { goalId: goal.id, stepId: step.id } });
+          state.collapsed[section.id] = false;
+          commit();
+          toast("Added to Today");
+        } },
+    { label: "Edit", run: () => {
+      const text = (prompt("Step", step.text) || "").trim();
+      if (!text) return;
+      step.text = text;
+      for (const t of state.tasks) if (t.link?.stepId === step.id) t.text = text;
+      commit();
+    } },
+    ...(index > 0 ? [{ label: "Move up", run: () => { goal.steps.splice(index - 1, 0, goal.steps.splice(index, 1)[0]); commit(); } }] : []),
+    ...(index < goal.steps.length - 1 ? [{ label: "Move down", run: () => { goal.steps.splice(index + 1, 0, goal.steps.splice(index, 1)[0]); commit(); } }] : []),
+    { label: "Delete step", danger: true, run: () => {
+      goal.steps.splice(goal.steps.indexOf(step), 1);
+      for (const t of state.tasks) if (t.link?.stepId === step.id) delete t.link;
+      checkAchieved(goal);
+      commit();
+      toast("Step deleted", { label: "Undo", run: () => {
+        goal.steps.splice(Math.min(index, goal.steps.length), 0, step);
+        checkAchieved(goal);
+        commit();
+      } });
+    } },
+  ]);
+}
+
+function linkHabitsMenu(goal) {
+  if (!state.habits.length) return openSheet("No habits yet", [{ note: "Add habits in the Habits tab first, then link them here." }]);
+  goal.habits ||= [];
+  openSheet(`Habits for "${goal.name}"`, [
+    ...state.habits.map((h) => {
+      const linked = goal.habits.includes(h.id);
+      return {
+        html: `<span class="link-box">${linked ? "✓" : ""}</span>${escapeHtml(h.name)}`,
+        run: () => {
+          goal.habits = linked ? goal.habits.filter((id) => id !== h.id) : [...goal.habits, h.id];
+          commit();
+          linkHabitsMenu(goal);
+        },
+      };
+    }),
+    { note: "Linked habits show on the goal with their streaks. A goal without steps tracks how well you keep them." },
+  ]);
+}
+
+function goalMenu(goal) {
+  openSheet(goal.name, [
+    { label: goal.due ? `Target date (${shortDate(parseDay(goal.due))})` : "Set a target date", run: () =>
+      pickDate((key) => { goal.due = key; commit(); }, { max: "", value: goal.due || "" }) },
+    ...(goal.due ? [{ label: "Remove target date", run: () => { goal.due = null; commit(); } }] : []),
+    { label: (goal.habits || []).length ? `Linked habits (${goalHabits(goal).length})` : "Link habits", run: () => linkHabitsMenu(goal) },
+    { label: "Rename", run: () => {
+      const name = (prompt("Goal", goal.name) || "").trim();
+      if (name) { goal.name = name; commit(); }
+    } },
+    goal.achievedAt
+      ? { label: "Not achieved yet", run: () => { goal.achievedAt = null; goal.manual = false; goal.open = true; commit(); } }
+      : { label: "Mark achieved", run: () => { goal.achievedAt = Date.now(); goal.manual = true; commit(); toast(`🏆 Goal achieved: ${goal.name}`); } },
+    { label: "Delete goal", danger: true, run: () => {
+      const index = state.goals.indexOf(goal);
+      state.goals.splice(index, 1);
+      lastDeletedGoal = { goal, index };
+      commit();
+      toast("Goal deleted", { label: "Undo", run: () => {
+        if (!lastDeletedGoal) return;
+        state.goals.splice(Math.min(lastDeletedGoal.index, state.goals.length), 0, lastDeletedGoal.goal);
+        lastDeletedGoal = null;
+        commit();
+      } });
+    } },
+  ]);
+}
+
 // ---------- Backup & export ----------
 
 function exportMarkdown() {
@@ -1080,6 +1321,15 @@ function exportMarkdown() {
     for (const r of state.routines) {
       const last = routineLast(r);
       parts.push(`- ${r.name} (${intervalLabel(r.every, r.unit).toLowerCase()}): last done ${last || "never"}, next ${dayKey(routineNext(r))}`);
+    }
+    parts.push("");
+  }
+  if (state.goals.length) {
+    parts.push("## Goals", "");
+    for (const g of state.goals) {
+      const due = g.due ? ` (by ${g.due})` : "";
+      parts.push(`- ${g.name}${due}${g.achievedAt ? ` ✓ achieved ${dayKey(new Date(g.achievedAt))}` : ""}`);
+      for (const st of g.steps) parts.push(`  - [${st.done ? "x" : " "}] ${st.text}`);
     }
     parts.push("");
   }
@@ -1119,10 +1369,11 @@ function restore() {
     try {
       const data = JSON.parse(await file.text());
       if (data.version !== 1 || !Array.isArray(data.tasks)) throw new Error("bad file");
-      if (!confirm(`Replace everything here with this backup (${data.tasks.length} tasks, ${(data.habits || []).length} habits, ${(data.routines || []).length} routines)?`)) return;
+      if (!confirm(`Replace everything here with this backup (${data.tasks.length} tasks, ${(data.habits || []).length} habits, ${(data.routines || []).length} routines, ${(data.goals || []).length} goals)?`)) return;
       state = data;
       state.habits ||= [];
       state.routines ||= [];
+      state.goals ||= [];
       rollover();
       commit();
       toast("Backup restored");
@@ -1141,7 +1392,7 @@ async function appMenu() {
     { label: "Back up everything (JSON)", run: backup },
     { label: "Restore from backup…", run: restore },
     { label: "Apple Reminders setup", run: () => openSheet("Apple Reminders setup", SHORTCUT_STEPS.map((note) => ({ note }))) },
-    { note: "The backup has all your tasks (open and completed), habits with their full history, routines and focus time." },
+    { note: "The backup has all your tasks (open and completed), habits with their full history, routines, goals and focus time." },
     { note: persisted ? "Storage is marked persistent." : "Tip: back up now and then. iOS can clear data for apps you don't open for weeks." },
   ]);
 }
@@ -1152,8 +1403,8 @@ const drag = { pending: null, timer: null, active: false, task: null, row: null,
 let suppressClick = false;
 
 function beginDrag(row, x, y) {
-  const kind = row.classList.contains("habit") ? "habit" : "task";
-  const task = kind === "habit" ? findHabit(row.dataset.id) : findTask(row.dataset.id);
+  const kind = row.classList.contains("habit") ? "habit" : row.classList.contains("goal") ? "goal" : "task";
+  const task = kind === "habit" ? findHabit(row.dataset.id) : kind === "goal" ? findGoal(row.dataset.id) : findTask(row.dataset.id);
   if (!task || editingId) return;
   drag.kind = kind;
   const rect = row.getBoundingClientRect();
@@ -1179,7 +1430,7 @@ function moveDrag(x, y) {
   clearDropMarks();
   const el = document.elementFromPoint(x, y);
   const header = drag.kind === "task" && el && el.closest("#task-list .section-header:not(.done-header)");
-  const row = el && el.closest(drag.kind === "habit" ? "#habit-list .habit" : "#task-list .row");
+  const row = el && el.closest({ habit: "#habit-list .habit", goal: "#goal-list .goal:not(.achieved)", task: "#task-list .row" }[drag.kind]);
   if (header) {
     header.classList.add("drop-into");
     drag.target = { sectionId: header.dataset.id };
@@ -1202,10 +1453,10 @@ function autoScroll() {
 }
 
 function applyDrop(task, target) {
-  if (drag.kind === "habit") {
-    const habits = state.habits;
+  if (drag.kind === "habit" || drag.kind === "goal") {
+    const habits = drag.kind === "habit" ? state.habits : state.goals;
     habits.splice(habits.indexOf(task), 1);
-    const other = findHabit(target.taskId);
+    const other = habits.find((h) => h.id === target.taskId);
     if (!other) return habits.push(task);
     const i = habits.indexOf(other);
     habits.splice(target.after ? i + 1 : i, 0, task);
@@ -1245,9 +1496,9 @@ function endDrag(drop) {
   commit();
 }
 
-const draggableRow = (target) => !target.closest("button, textarea, a") && target.closest("#task-list .row, #habit-list .habit");
+const draggableRow = (target) => !target.closest("button, textarea, a, input, form, .step") && target.closest("#task-list .row, #habit-list .habit, #goal-list .goal:not(.achieved)");
 
-for (const list of [$("task-list"), $("habit-list")]) {
+for (const list of [$("task-list"), $("habit-list"), $("goal-list")]) {
 list.addEventListener("touchstart", (event) => {
   const row = draggableRow(event.target);
   if (!row || event.touches.length > 1) return;
@@ -1309,7 +1560,7 @@ document.querySelector(".tabs").addEventListener("click", (event) => {
   if (!tab) return;
   if (editingId) finishEdit();
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t === tab));
-  for (const name of ["tasks", "habits", "routines"]) $(`tab-${name}`).hidden = name !== tab.dataset.tab;
+  for (const name of ["tasks", "habits", "routines", "goals"]) $(`tab-${name}`).hidden = name !== tab.dataset.tab;
   if (tab.dataset.tab === "habits") renderHabits();
 });
 
@@ -1431,6 +1682,48 @@ $("habit-list").addEventListener("click", (event) => {
   if (action.dataset.action === "day") toggleHabitDay(habit, action.dataset.day);
   if (action.dataset.action === "habit-more") habitMenu(habit);
   if (action.dataset.action === "habit-timer") toggleTimer("habit", habit);
+});
+
+$("goal-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  addGoal($("goal-input").value);
+  $("goal-input").value = "";
+});
+
+$("goal-list").addEventListener("submit", (event) => {
+  const form = event.target.closest(".step-form");
+  if (!form) return;
+  event.preventDefault();
+  const goal = findGoal(form.dataset.goal);
+  if (goal) addStep(goal, form.querySelector("input").value);
+});
+
+$("goal-list").addEventListener("click", (event) => {
+  if (event.target.closest("a, input, form")) return;
+  if (event.target.closest("[data-action='toggle-achieved']")) {
+    state.collapsed.__achieved = state.collapsed.__achieved === false;
+    commit();
+    return;
+  }
+  const card = event.target.closest(".goal");
+  const goal = card && findGoal(card.dataset.id);
+  const action = event.target.closest("[data-action]")?.dataset.action;
+  if (!goal || !action) return;
+  const stepEl = event.target.closest(".step");
+  const step = stepEl && goal.steps.find((s) => s.id === stepEl.dataset.step);
+  if (action === "goal-more") return goalMenu(goal);
+  if (action === "goal-habit-today") {
+    const habit = findHabit(event.target.closest(".goal-habit").dataset.habit);
+    if (habit) toggleHabitDay(habit, dayKey());
+    return;
+  }
+  if (action === "step-toggle" && step) return toggleStep(goal, step);
+  if (action === "step-more" && step) return stepMenu(goal, step);
+  if (action === "goal-toggle") {
+    const open = goal.open !== false && !goal.achievedAt ? true : goal.open === true;
+    goal.open = !open;
+    commit();
+  }
 });
 
 $("routine-form").addEventListener("submit", (event) => {
