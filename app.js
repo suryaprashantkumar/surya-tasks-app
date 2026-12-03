@@ -643,12 +643,125 @@ function renderHabits() {
         </div>
         <div class="week">${dots}</div>
         <div class="habit-stats">
-          <span>🔥 ${unit(st.current)}</span>
-          <span>🏆 Best ${unit(st.best)}</span>
-          <span>✨ ${st.total} ${st.total === 1 ? "day" : "days"} total</span>
+          <div><b>${unit(st.current)}</b><span>Current Streak</span></div>
+          <div><b>${unit(st.best)}</b><span>Longest Streak</span></div>
+          <div><b>${st.total}</b><span>Total Days</span></div>
         </div>
       </div>`;
-  }).join("");
+  }).join("") + renderSummary();
+  restoreCarousel();
+}
+
+// ---------- Habit summary ----------
+
+const summary = { mode: "month", offset: 0, page: 0 };
+const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+function summaryRange() {
+  const now = new Date();
+  if (summary.mode === "month") {
+    const start = new Date(now.getFullYear(), now.getMonth() + summary.offset, 1);
+    return { start, end: new Date(start.getFullYear(), start.getMonth() + 1, 1), label: `${MONTH_NAMES[start.getMonth()]} ${start.getFullYear()}` };
+  }
+  const start = new Date(now.getFullYear() + summary.offset, 0, 1);
+  return { start, end: new Date(start.getFullYear() + 1, 0, 1), label: String(start.getFullYear()) };
+}
+
+function periodStats(habits, start, end) {
+  const tomorrow = addDays(parseDay(dayKey()), 1);
+  const stop = end < tomorrow ? end : tomorrow;
+  let checkins = 0, active = 0, expected = 0;
+  const byMonth = new Array(12).fill(0);
+  for (let d = start; d < stop; d = addDays(d, 1)) {
+    const key = dayKey(d);
+    const n = habits.filter((h) => h.days[key]).length;
+    checkins += n;
+    if (n) active++;
+    byMonth[d.getMonth()] += n;
+    expected += habits.reduce((sum, h) => sum + h.perWeek / 7, 0);
+  }
+  const completion = expected ? Math.min(100, Math.round((checkins / expected) * 100)) : 0;
+  const bestMonth = byMonth.some(Boolean) ? byMonth.indexOf(Math.max(...byMonth)) : -1;
+  return { checkins, active, completion, bestMonth };
+}
+
+function dayCell(habits, d, today, withNumber) {
+  if (!d) return `<span class="cell blank"></span>`;
+  const key = dayKey(d);
+  const n = habits.filter((h) => h.days[key]).length;
+  const p = habits.length ? Math.round((n / habits.length) * 100) : 0;
+  const cls = ["cell", d > today ? "future" : "", key === dayKey(today) ? "today" : "", n ? "on" : ""].join(" ");
+  return `<span class="${cls}" style="--p:${Math.max(p, n ? 25 : 0)}%" title="${key}: ${n}/${habits.length}">${withNumber ? d.getDate() : ""}</span>`;
+}
+
+function summaryCard(title, color, habits, range) {
+  const today = parseDay(dayKey());
+  const st = periodStats(habits, range.start, range.end);
+  let grid;
+  if (summary.mode === "month") {
+    const lead = (range.start.getDay() + 6) % 7;
+    const cells = new Array(lead).fill(null);
+    for (let d = range.start; d < range.end; d = addDays(d, 1)) cells.push(d);
+    grid = `<div class="cal-head">${WEEKDAYS.map((w) => `<span>${w}</span>`).join("")}</div>
+      <div class="cal">${cells.map((d) => dayCell(habits, d, today, true)).join("")}</div>`;
+  } else {
+    const y = range.start.getFullYear();
+    grid = `<div class="year">${MONTHS.map((m, mi) => {
+      const days = new Date(y, mi + 1, 0).getDate();
+      let row = "";
+      for (let i = 1; i <= 31; i++) row += i <= days ? dayCell(habits, new Date(y, mi, i), today, false) : `<span class="cell blank"></span>`;
+      return `<span class="year-label">${m[0]}</span>${row}`;
+    }).join("")}</div>`;
+  }
+  const single = habits.length === 1;
+  const stats = [
+    [single ? "Days Done" : "Check-ins", st.checkins],
+    ...(single ? [] : [["Active Days", st.active]]),
+    ["Completion", `${st.completion}%`],
+    ...(summary.mode === "year" ? [["Best Month", st.bestMonth >= 0 ? MONTHS[st.bestMonth] : "—"]] : []),
+  ];
+  return `
+    <div class="summary-card" style="--c:${color}">
+      <div class="summary-title"><span class="section-dot"></span>${escapeHtml(title)}</div>
+      ${grid}
+      <div class="habit-stats summary-stats">${stats.map(([l, v]) => `<div><b>${v}</b><span>${l}</span></div>`).join("")}</div>
+    </div>`;
+}
+
+function renderSummary() {
+  const range = summaryRange();
+  const cards = [summaryCard("All habits", "var(--joy)", state.habits, range),
+    ...state.habits.map((h) => summaryCard(h.name, habitColor(h), [h], range))];
+  summary.page = Math.min(summary.page, cards.length - 1);
+  return `
+    <div class="summary">
+      <div class="summary-head">
+        <span class="summary-heading">Summary</span>
+        <div class="seg">
+          <button class="${summary.mode === "month" ? "active" : ""}" data-summary-mode="month">Month</button>
+          <button class="${summary.mode === "year" ? "active" : ""}" data-summary-mode="year">Year</button>
+        </div>
+      </div>
+      <div class="period">
+        <button data-summary-nav="-1" aria-label="Previous">‹</button>
+        <span>${range.label}</span>
+        <button data-summary-nav="1" aria-label="Next" ${summary.offset >= 0 ? "disabled" : ""}>›</button>
+      </div>
+      <div class="carousel" id="summary-carousel">${cards.join("")}</div>
+      <div class="pager">${cards.map((_, i) => `<span class="${i === summary.page ? "active" : ""}"></span>`).join("")}</div>
+    </div>`;
+}
+
+function restoreCarousel() {
+  const c = $("summary-carousel");
+  if (!c) return;
+  c.scrollLeft = summary.page * c.clientWidth;
+  c.addEventListener("scroll", () => {
+    const page = Math.round(c.scrollLeft / c.clientWidth);
+    if (page === summary.page) return;
+    summary.page = page;
+    document.querySelectorAll(".pager span").forEach((dot, i) => dot.classList.toggle("active", i === page));
+  }, { passive: true });
 }
 
 function addHabit(raw) {
@@ -952,6 +1065,7 @@ document.querySelector(".tabs").addEventListener("click", (event) => {
   if (editingId) finishEdit();
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t === tab));
   for (const name of ["tasks", "habits", "done", "notes"]) $(`tab-${name}`).hidden = name !== tab.dataset.tab;
+  if (tab.dataset.tab === "habits") renderHabits();
 });
 
 $("menu-button").addEventListener("click", appMenu);
@@ -1043,6 +1157,10 @@ $("habit-form").addEventListener("submit", (event) => {
 });
 
 $("habit-list").addEventListener("click", (event) => {
+  const mode = event.target.closest("[data-summary-mode]");
+  if (mode) { summary.mode = mode.dataset.summaryMode; summary.offset = 0; renderHabits(); return; }
+  const nav = event.target.closest("[data-summary-nav]");
+  if (nav) { summary.offset = Math.min(0, summary.offset + Number(nav.dataset.summaryNav)); renderHabits(); return; }
   const idea = event.target.closest(".idea");
   if (idea) {
     state.habits.push({ id: uid(), name: idea.dataset.name, perWeek: +idea.dataset.per, days: {}, createdAt: Date.now() });
