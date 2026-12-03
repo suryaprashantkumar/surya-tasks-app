@@ -478,10 +478,31 @@ function taskMenu(task) {
     { label: running ? "Pause timer" : "Start timer", run: () => { running ? stopTaskTimer() : startTaskTimer(task); commit(); } },
     { label: "Edit", run: () => { editingId = task.id; render(); } },
     { label: "Move to…", run: () => moveMenu(task) },
+    { label: "Remind me… (Apple Reminders)", run: () => remindMe(task) },
     { label: "Mark done", run: () => completeTask(task) },
     { label: "Delete", danger: true, run: () => deleteTask(task) },
   ];
   openSheet(plainText(task.text), buttons);
+}
+
+const SHORTCUT_NAME = "Focus Reminder";
+const SHORTCUT_STEPS = [
+  `1. Open the Shortcuts app and tap + to make a new shortcut. Name it "${SHORTCUT_NAME}".`,
+  "2. Add \"Ask for Input\". Set the type to Date and Time and the prompt to \"Remind me when?\".",
+  "3. Add \"Add New Reminder\". Set the title to Shortcut Input and turn on Remind Me with the Provided Input date.",
+  "4. Tap the (i) at the bottom, turn on Show in Share Sheet and allow Text, then tap Done.",
+];
+
+function remindMe(task) {
+  if (localStorage.getItem("focus-shortcut-ready")) return runReminderShortcut(task);
+  openSheet("One-time setup", [
+    ...SHORTCUT_STEPS.map((note) => ({ note })),
+    { label: "Done, remind me now", run: () => { localStorage.setItem("focus-shortcut-ready", "1"); runReminderShortcut(task); } },
+  ]);
+}
+
+function runReminderShortcut(task) {
+  location.href = `shortcuts://run-shortcut?name=${encodeURIComponent(SHORTCUT_NAME)}&input=text&text=${encodeURIComponent(task.text)}`;
 }
 
 function moveMenu(task) {
@@ -609,6 +630,7 @@ async function appMenu() {
     { label: "Export as Markdown", run: exportMarkdown },
     { label: "Back up (JSON)", run: backup },
     { label: "Restore from backup…", run: restore },
+    { label: "Apple Reminders setup", run: () => openSheet("Apple Reminders setup", SHORTCUT_STEPS.map((note) => ({ note }))) },
     { note: persisted ? "Storage is marked persistent." : "Tip: back up now and then. iOS can clear data for apps you don't open for weeks." },
   ]);
 }
