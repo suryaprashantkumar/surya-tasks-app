@@ -320,7 +320,7 @@ function renderDone() {
       return `<div class="day-header">${escapeHtml(title)} <span>· ${bits.join(" · ")}</span></div>${rows}`;
     })
     .join("");
-  $("done-list").innerHTML = html || `<div class="empty">No memories yet. Finish a task to make one ✨</div>`;
+  $("done-list").innerHTML = html || `<div class="empty">Nothing completed yet. Finish a task to see it here ✨</div>`;
 }
 
 function tick() {
@@ -410,7 +410,7 @@ function completeTask(task, orb) {
     task.done = true;
     task.completedAt = Date.now();
     commit();
-    toast("Memory saved ✨");
+    toast("Completed ✨");
   };
   if (orb) {
     orb.classList.add("pop");
