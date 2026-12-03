@@ -379,18 +379,26 @@ function commit() {
 }
 
 function addTask(raw) {
-  let text = raw.trim();
+  const text = raw.trim();
   if (!text) return;
-  let section = ensureSection("Inbox");
-  const match = text.match(/^\s*([^-:]{1,40}?)\s*[-:]\s+(.+)$/);
+  const match = text.match(/^\s*([^-:*`\[]{1,30}?)\s*[-:]\s+(.+)$/);
   if (match) {
     const name = match[1].trim();
+    const rest = match[2].trim();
     const target = findSection(name) || (name.toLowerCase() === "today" ? ensureSection("Today") : null);
-    if (target) {
-      section = target;
-      text = match[2].trim();
+    if (target) return pushTask(rest, target);
+    if (name.split(/\s+/).length <= 3) {
+      openSheet(`There's no "${name}" section yet`, [
+        { label: `Create "${name}" and add the task there`, run: () => pushTask(rest, ensureSection(name)) },
+        { label: "Add to Inbox as typed", run: () => pushTask(text, ensureSection("Inbox")) },
+      ]);
+      return;
     }
   }
+  pushTask(text, ensureSection("Inbox"));
+}
+
+function pushTask(text, section) {
   state.tasks.push({ id: uid(), text, sectionId: section.id, done: false, createdAt: Date.now(), completedAt: null, seconds: 0 });
   state.collapsed[section.id] = false;
   commit();

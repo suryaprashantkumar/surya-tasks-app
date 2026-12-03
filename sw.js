@@ -1,4 +1,4 @@
-const CACHE = "focus-v1";
+const CACHE = "focus-v2";
 const FILES = [
   "./",
   "index.html",
@@ -22,20 +22,18 @@ self.addEventListener("activate", (event) => {
   self.clients.claim();
 });
 
+// Network first so updates show up right away; the cache keeps it working offline.
 self.addEventListener("fetch", (event) => {
-  if (event.request.method !== "GET") return;
+  if (event.request.method !== "GET" || new URL(event.request.url).origin !== location.origin) return;
   event.respondWith(
-    caches.match(event.request, { ignoreSearch: true }).then((cached) => {
-      const network = fetch(event.request)
-        .then((response) => {
-          if (response.ok && new URL(event.request.url).origin === location.origin) {
-            const copy = response.clone();
-            caches.open(CACHE).then((cache) => cache.put(event.request, copy));
-          }
-          return response;
-        })
-        .catch(() => cached);
-      return cached || network;
-    })
+    fetch(event.request, { cache: "no-cache" })
+      .then((response) => {
+        if (response.ok) {
+          const copy = response.clone();
+          caches.open(CACHE).then((cache) => cache.put(event.request, copy));
+        }
+        return response;
+      })
+      .catch(() => caches.match(event.request, { ignoreSearch: true }))
   );
 });
