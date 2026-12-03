@@ -470,6 +470,43 @@ body.is-dragging, body.is-dragging * { cursor: grabbing !important; }
 body.calm { --joy: #d9d7ea; --sadness: #b4b2cc; --fear: #b4b2cc; --anger: #b4b2cc; --disgust: #b4b2cc; background: var(--bg); }
 body.calm .count, body.calm .badge, body.calm .goal-pct, body.calm .habit-stats, body.calm .focus-card::before { display: none !important; }
 body.calm * { box-shadow: none !important; text-shadow: none !important; filter: none !important; }
+/* App header + bigger focus */
+.app-header { display: flex; align-items: center; gap: 2px; margin: -4px 0 8px; }
+.stats-line {
+  flex: 1; min-width: 0; text-align: left; font-size: 12px; color: var(--soft);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 6px 4px;
+}
+.stats-line b { color: var(--text); font-weight: 700; }
+.chev-right { color: var(--soft); margin-left: 2px; }
+.app-header .menu-button { position: static; display: grid; place-items: center; height: 32px; min-width: 32px; padding: 0 4px; }
+.focus-card { padding: 30px 16px; }
+.focus-time { font-size: 40px; white-space: nowrap; }
+.focus-icon { font-size: 38px; }
+#today-input {
+  width: 100%; font: inherit; font-size: 16px; padding: 11px 14px;
+  border: 1px solid var(--line); border-radius: 14px;
+  background: rgba(255, 255, 255, .04); color: var(--text); outline: none;
+}
+#today-input::placeholder { color: var(--soft); }
+#today-input:focus { border-color: var(--joy); box-shadow: 0 0 0 3px rgba(255, 212, 59, .15); }
+.focus-message { font-size: 13px; }
+.focus-button { font-size: 17px; padding: 12px 24px; min-width: 100px; }
+.tabs { justify-content: center; }
+
+/* Today */
+.today-group {
+  display: flex; align-items: center; gap: 8px; padding: 16px 6px 6px;
+  font-size: 11px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--c);
+}
+.today-group .count { color: var(--soft); }
+.today-row { align-items: center; }
+.today-body { flex: 1; min-width: 0; }
+.today-sub { font-size: 12px; color: var(--soft); margin-top: 1px; }
+.today-row.is-done .row-text { color: var(--soft); text-decoration: line-through; }
+.due-overdue { color: var(--anger); font-weight: 700; }
+.due-soon { color: var(--joy); font-weight: 700; }
+.review-title { font-weight: 800; }
+#review-sheet .review { padding: 8px 2px 4px; }
 .tab { white-space: nowrap; }
 @media (max-width: 420px) { .tabs { gap: 2px; } .tab { padding: 7px 9px; font-size: 13px; } .tab-icons .menu-button { min-width: 28px; } .badge { margin-left: 3px; } }
 

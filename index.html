@@ -16,9 +16,15 @@
 </head>
 <body>
   <main id="app">
+    <header class="app-header">
+      <button id="stats-line" class="stats-line" aria-label="Open weekly review"></button>
+      <button id="search-button" class="menu-button" aria-label="Search"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m20 20-4.6-4.6"/></svg></button>
+      <button id="menu-button" class="menu-button" aria-label="Backup and export">⋯</button>
+    </header>
+
     <section class="focus-card">
       <div class="focus-row">
-        <button id="focus-icon" class="focus-icon" aria-label="Show weekly review">🌙</button>
+        <span id="focus-icon" class="focus-icon">🌙</span>
         <div class="focus-text">
           <div class="caption">TODAY'S FOCUS</div>
           <div id="focus-time" class="focus-time">0m 00s</div>
@@ -26,21 +32,24 @@
         </div>
         <button id="focus-button" class="focus-button">Start</button>
       </div>
-      <div id="review" class="review" hidden></div>
     </section>
 
     <nav class="tabs" role="tablist">
-      <button role="tab" data-tab="tasks" class="tab active">Tasks</button>
+      <button role="tab" data-tab="today" class="tab active">Today</button>
+      <button role="tab" data-tab="tasks" class="tab">Tasks</button>
       <button role="tab" data-tab="habits" class="tab">Habits</button>
       <button role="tab" data-tab="routines" class="tab">Routines<span id="routine-badge" class="badge" hidden></span></button>
       <button role="tab" data-tab="goals" class="tab">Goals</button>
-      <div class="tab-icons">
-        <button id="search-button" class="menu-button" aria-label="Search"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m20 20-4.6-4.6"/></svg></button>
-        <button id="menu-button" class="menu-button" aria-label="Backup and export">⋯</button>
-      </div>
     </nav>
 
-    <section id="tab-tasks" class="tab-panel">
+    <section id="tab-today" class="tab-panel">
+      <form id="today-form" class="add-form" autocomplete="off">
+        <input id="today-input" type="text" placeholder="Add a task for today" enterkeyhint="done">
+      </form>
+      <div id="today-list"></div>
+    </section>
+
+    <section id="tab-tasks" class="tab-panel" hidden>
       <form id="add-form" class="add-form" autocomplete="off">
         <input id="add-input" type="text" placeholder="Add a task. &quot;Today - …&quot; goes to Today" enterkeyhint="done">
       </form>
@@ -78,6 +87,7 @@
 
   <div id="sheet-backdrop" class="sheet-backdrop" hidden></div>
   <div id="sheet" class="sheet" hidden></div>
+  <div id="review-sheet" class="sheet" hidden><div id="review" class="review"></div></div>
   <div id="toast" class="toast" hidden></div>
 
   <script src="app.js"></script>

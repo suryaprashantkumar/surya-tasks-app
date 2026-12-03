@@ -309,12 +309,13 @@ function render() {
   renderHabits();
   renderRoutines();
   renderGoals();
+  renderToday();
+  renderStatsLine();
   renderReview();
   document.body.classList.toggle("calm", Boolean(state.settings?.calm));
   updateBadge();
 }
 
-let reviewing = true;
 let reviewWeek = 0;
 
 function renderFocus() {
@@ -405,8 +406,10 @@ function tick() {
     return;
   }
   renderFocus();
-  const activeButton = $("active-timer");
-  if (activeButton && activeItem()?.item) activeButton.textContent = `⏸ ${clock(activeSeconds())}`;
+  if (activeItem()?.item) {
+    const label = `⏸ ${clock(activeSeconds())}`;
+    document.querySelectorAll('[id="active-timer"]').forEach((b) => (b.textContent = label));
+  }
 }
 
 // ---------- Sheets & toasts ----------
@@ -434,6 +437,7 @@ function openSheet(title, buttons) {
 
 function closeSheet() {
   $("sheet").hidden = true;
+  $("review-sheet").hidden = true;
   $("sheet-backdrop").hidden = true;
 }
 
@@ -1353,11 +1357,24 @@ function weekLabel(offset, start) {
   return `Week of ${shortDate(start)}`;
 }
 
+function openReview() {
+  reviewWeek = 0;
+  $("review-sheet").hidden = false;
+  $("sheet-backdrop").hidden = false;
+  renderReview();
+}
+
+function renderStatsLine() {
+  const { start, end } = reviewRange(0);
+  const d = reviewData(start, end);
+  const bits = [`${d.tasks.length} done`, `${hoursMinutes(d.focus)} focus`];
+  if (state.habits.length) bits.push(`habits ${d.habits.completion}%`);
+  if (d.streak) bits.push(`🔥 ${d.streak.name} ${d.streak.n}${d.streak.unit === "days" ? "d" : "w"}`);
+  $("stats-line").innerHTML = `<b>This week</b> · ${escapeHtml(bits.join(" · "))} <span class="chev-right">›</span>`;
+}
+
 function renderReview() {
-  const card = document.querySelector(".focus-card");
-  card.classList.toggle("reviewing", reviewing);
-  $("review").hidden = !reviewing;
-  if (!reviewing) return;
+  if ($("review-sheet").hidden) return;
   const { start, end } = reviewRange();
   const d = reviewData(start, end);
   const running = Boolean(state.focus.runningSince);
@@ -1375,13 +1392,12 @@ function renderReview() {
   ].filter(Boolean).join(" · ");
   $("review").innerHTML = `
     <div class="review-head">
-      <button id="review-focus" class="pill" data-review="focus" aria-label="Show focus timer">${running ? "🔥" : "🌙"} ${hoursMinutes(focusElapsed())}</button>
+      <span class="review-title">Weekly review</span>
       <div class="review-nav">
         <button data-review="prev" aria-label="Previous week">‹</button>
         <span>${weekLabel(reviewWeek, start)}</span>
         <button data-review="next" aria-label="Next week" ${reviewWeek >= 0 ? "disabled" : ""}>›</button>
       </div>
-      <button id="review-play" class="pill play" data-review="play">${running ? "Pause" : "Start"}</button>
     </div>
     <div class="review-grid">
       ${tile(d.tasks.length, "Tasks done", "var(--sadness)")}
@@ -1394,7 +1410,8 @@ function renderReview() {
     <div class="review-foot">
       <span>Today: ${todayBits}</span>
       <button data-review="share">Share week</button>
-    </div>`;
+    </div>
+    <button class="sheet-button cancel" data-review="close">Close</button>`;
 }
 
 function shareReview() {
@@ -1528,6 +1545,70 @@ async function toggleBadge() {
   state.settings = { ...state.settings, badge: true };
   commit();
   toast(`Badge on: ${badgeCount()} now`);
+}
+
+// ---------- Today ----------
+
+function todayItems() {
+  const today = dayKey();
+  const nextMonday = addDays(mondayOf(parseDay(today)), 7);
+  const isWeekSection = (name) => /^this week$/i.test(name);
+  const groups = [];
+  for (const section of state.sections.filter((s) => /^today$/i.test(s.name) || isWeekSection(s.name))) {
+    const tasks = state.tasks.filter((t) => !t.done && t.sectionId === section.id);
+    if (tasks.length) groups.push({ title: section.name, color: colorFor(section.id), items: tasks.map((t) => ({ kind: "task", item: t, name: plainText(t.text), html: renderText(t.text) + goalChip(t), sub: "", color: colorFor(section.id), done: false, seconds: taskSeconds(t) })) });
+  }
+  const habits = state.habits
+    .map((h) => ({ h, st: habitStats(h), doneToday: Boolean(h.days[today]) }))
+    .filter(({ h, st, doneToday }) => h.perWeek === 7 || doneToday || st.weekCount < h.perWeek)
+    .sort((a, b) => a.doneToday - b.doneToday);
+  if (habits.length) groups.push({ title: "Habits", color: "var(--disgust)", items: habits.map(({ h, st, doneToday }) => ({
+    kind: "habit", item: h, name: h.name, html: escapeHtml(h.name), color: habitColor(h), done: doneToday, seconds: habitTodaySeconds(h),
+    sub: h.perWeek === 7 ? (st.current ? `🔥 ${st.current} ${st.current === 1 ? "day" : "days"}` : "Daily") : `${Math.min(st.weekCount, h.perWeek)}/${h.perWeek} this week`,
+  })) });
+  const routines = state.routines
+    .map((r) => ({ r, st: routineStatus(r) }))
+    .filter(({ st }) => st.next < nextMonday)
+    .sort((a, b) => a.st.days - b.st.days);
+  if (routines.length) groups.push({ title: "Routines", color: "var(--fear)", items: routines.map(({ r, st }) => ({
+    kind: "routine", item: r, name: r.name, html: escapeHtml(r.name), color: GOAL_COLORS[colorIndex(state.routines, r)], done: false, seconds: routinePendingSeconds(r),
+    sub: `<span class="due-${st.key}">${st.text}</span>`,
+  })) });
+  return groups;
+}
+
+function renderToday() {
+  const groups = todayItems();
+  if (!groups.length) {
+    $("today-list").innerHTML = `<div class="empty">Nothing due today or this week ✨<br>Add a task above, or check your other tabs.</div>`;
+    return;
+  }
+  $("today-list").innerHTML = groups.map((g) => `
+    <div class="today-group" style="--c:${g.color}"><span class="section-dot"></span>${escapeHtml(g.title)} <span class="count">${g.items.length}</span></div>
+    ${g.items.map((x) => {
+      const running = isRunning(x.item.id);
+      const time = clock(x.seconds);
+      return `
+      <div class="row today-row ${x.done ? "is-done" : ""} ${running ? "running" : ""}" data-kind="${x.kind}" data-id="${x.item.id}" style="--c:${x.color}">
+        <button class="orb ${x.done ? "filled" : ""}" data-today="done" aria-label="Done"></button>
+        <div class="today-body">
+          <div class="row-text">${x.html}</div>
+          ${x.sub ? `<div class="today-sub">${x.sub}</div>` : ""}
+        </div>
+        <button class="timer" data-today="timer" ${running ? 'id="active-timer"' : ""} aria-label="Timer">${running ? "⏸" : "▶"}${time ? " " + time : ""}</button>
+      </div>`;
+    }).join("")}`).join("");
+}
+
+function todayAction(row, action, orb) {
+  const kind = row.dataset.kind;
+  const item = kind === "task" ? findTask(row.dataset.id) : kind === "habit" ? findHabit(row.dataset.id) : findRoutine(row.dataset.id);
+  if (!item) return;
+  if (action === "timer") return toggleTimer(kind, item);
+  if (kind === "task") return completeTask(item, orb);
+  if (kind === "habit") return toggleHabitDay(item, dayKey());
+  orb.classList.add("pop");
+  setTimeout(() => markRoutineDone(item), 380);
 }
 
 // ---------- Backup & export ----------
@@ -1807,7 +1888,7 @@ document.addEventListener("click", (event) => {
 function selectTab(name) {
   if (editingId) finishEdit();
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
-  for (const n of ["tasks", "habits", "routines", "goals"]) $(`tab-${n}`).hidden = n !== name;
+  for (const n of ["today", "tasks", "habits", "routines", "goals"]) $(`tab-${n}`).hidden = n !== name;
   if (name === "habits") renderHabits();
 }
 
@@ -1816,18 +1897,27 @@ document.querySelector(".tabs").addEventListener("click", (event) => {
   if (tab) selectTab(tab.dataset.tab);
 });
 
-$("focus-icon").addEventListener("click", () => {
-  reviewing = true;
-  reviewWeek = 0;
-  render();
+$("stats-line").addEventListener("click", openReview);
+
+$("today-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const value = $("today-input").value.trim();
+  $("today-input").value = "";
+  if (value) addTask(/^\s*[^-:*`\[]{1,30}?\s*[-:]\s+\S/.test(value) ? value : `Today - ${value}`);
+});
+
+$("today-list").addEventListener("click", (event) => {
+  if (event.target.closest("a")) return;
+  const button = event.target.closest("[data-today]");
+  const row = event.target.closest(".today-row");
+  if (button && row) todayAction(row, button.dataset.today, event.target.closest(".orb"));
 });
 
 $("review").addEventListener("click", (event) => {
   const target = event.target.closest("[data-review]");
   if (!target) return;
   const action = target.dataset.review;
-  if (action === "focus") { reviewing = false; render(); }
-  if (action === "play") { state.focus.runningSince ? pauseFocus() : startFocus(); commit(); }
+  if (action === "close") closeSheet();
   if (action === "prev") { reviewWeek -= 1; renderReview(); }
   if (action === "next") { reviewWeek = Math.min(0, reviewWeek + 1); renderReview(); }
   if (action === "share") shareReview();
