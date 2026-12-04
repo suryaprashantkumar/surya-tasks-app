@@ -37,7 +37,7 @@ function defaultState() {
     ],
     tasks: [],
     focus: { day: dayKey(), accumulated: 0, runningSince: null, history: {} },
-    activeTask: null,
+    activeTimers: [],
     notes: "",
     todayDay: dayKey(),
     collapsed: {},
@@ -54,6 +54,8 @@ function loadState() {
       saved.habits ||= [];
       saved.routines ||= [];
       saved.goals ||= [];
+      saved.activeTimers ||= saved.activeTask ? [saved.activeTask] : [];
+      delete saved.activeTask;
       return saved;
     }
   } catch (_) {}
@@ -120,68 +122,81 @@ function pauseFocus() {
 
 const findTask = (id) => state.tasks.find((t) => t.id === id);
 
+const timers = () => (state.activeTimers ||= []);
+const timerFor = (id) => timers().find((t) => t.id === id);
 const liveSeconds = (id) => {
-  const active = state.activeTask;
-  return active && active.id === id ? (Date.now() - active.since) / 1000 : 0;
+  const t = timerFor(id);
+  return t ? (Date.now() - t.since) / 1000 : 0;
 };
-const isRunning = (id) => Boolean(state.activeTask && state.activeTask.id === id);
+const isRunning = (id) => Boolean(timerFor(id));
 const taskSeconds = (task) => task.seconds + liveSeconds(task.id);
 const habitTodaySeconds = (h) => ((h.seconds || {})[dayKey()] || 0) + liveSeconds(h.id);
 const routinePendingSeconds = (r) => (r.pending || 0) + liveSeconds(r.id);
 
-function activeItem() {
-  const active = state.activeTask;
-  if (!active) return null;
-  if (active.kind === "habit") return { kind: "habit", item: findHabit(active.id) };
-  if (active.kind === "routine") return { kind: "routine", item: findRoutine(active.id) };
-  return { kind: "task", item: findTask(active.id) };
+function timerItem(t) {
+  if (t.kind === "habit") return findHabit(t.id);
+  if (t.kind === "routine") return findRoutine(t.id);
+  return findTask(t.id);
+}
+
+function timerSeconds(t) {
+  const item = timerItem(t);
+  if (!item) return 0;
+  if (t.kind === "habit") return habitTodaySeconds(item);
+  if (t.kind === "routine") return routinePendingSeconds(item);
+  return taskSeconds(item);
 }
 
 function activeLabel() {
-  const a = activeItem();
-  if (!a || !a.item) return null;
-  return a.kind === "task" ? plainText(a.item.text) : a.item.name;
-}
-
-function activeSeconds() {
-  const a = activeItem();
-  if (!a || !a.item) return 0;
-  if (a.kind === "habit") return habitTodaySeconds(a.item);
-  if (a.kind === "routine") return routinePendingSeconds(a.item);
-  return taskSeconds(a.item);
+  const names = timers().map((t) => {
+    const item = timerItem(t);
+    return item ? (t.kind === "task" ? plainText(item.text) : item.name) : null;
+  }).filter(Boolean);
+  if (names.length <= 2) return names.join(" + ") || null;
+  return `${names[0]} + ${names.length - 1} more`;
 }
 
 function startTimer(kind, item) {
-  stopTaskTimer();
-  state.activeTask = { kind, id: item.id, since: Date.now() };
+  if (!isRunning(item.id)) timers().push({ kind, id: item.id, since: Date.now() });
   startFocus();
 }
 
 const startTaskTimer = (task) => startTimer("task", task);
 
 function toggleTimer(kind, item) {
-  isRunning(item.id) ? stopTaskTimer() : startTimer(kind, item);
+  isRunning(item.id) ? stopTaskTimer(item.id) : startTimer(kind, item);
   commit();
 }
 
-function stopTaskTimer() {
-  const active = state.activeTask;
-  if (!active) return;
-  const elapsed = (Date.now() - active.since) / 1000;
-  state.activeTask = null;
-  if (active.kind === "habit") {
-    const habit = findHabit(active.id);
-    if (!habit) return;
-    habit.seconds ||= {};
-    const key = dayKey(new Date(active.since));
-    habit.seconds[key] = (habit.seconds[key] || 0) + elapsed;
-  } else if (active.kind === "routine") {
-    const routine = findRoutine(active.id);
-    if (routine) routine.pending = (routine.pending || 0) + elapsed;
+function bank(t, until) {
+  const elapsed = (until - t.since) / 1000;
+  const item = timerItem(t);
+  if (!item) return;
+  if (t.kind === "habit") {
+    item.seconds ||= {};
+    const key = dayKey(new Date(t.since));
+    item.seconds[key] = (item.seconds[key] || 0) + elapsed;
+  } else if (t.kind === "routine") {
+    item.pending = (item.pending || 0) + elapsed;
   } else {
-    const task = findTask(active.id);
-    if (task) task.seconds += elapsed;
+    item.seconds += elapsed;
   }
+}
+
+// With an id, stops that timer; without one, stops them all.
+function stopTaskTimer(id) {
+  const now = Date.now();
+  const stopping = timers().filter((t) => id === undefined || t.id === id);
+  state.activeTimers = timers().filter((t) => !stopping.includes(t));
+  stopping.forEach((t) => bank(t, now));
+}
+
+function flushTimers() {
+  const now = Date.now();
+  timers().forEach((t) => {
+    bank(t, now);
+    t.since = now;
+  });
 }
 
 // ---------- Daily rollover ----------
@@ -323,6 +338,7 @@ function renderFocus() {
   const running = Boolean(state.focus.runningSince);
   const elapsed = focusElapsed();
   $("focus-time").textContent = focusLabel(elapsed);
+  $("focus-time").classList.toggle("long", elapsed >= 3600);
   $("focus-icon").textContent = running ? "🔥" : "🌙";
   const label = activeLabel();
   $("focus-message").textContent = label ? `Now: ${label}` : encouragement(elapsed, running);
@@ -359,7 +375,7 @@ function renderTasks() {
 }
 
 function taskRow(task, color) {
-  const running = state.activeTask && state.activeTask.id === task.id;
+  const running = isRunning(task.id);
   const time = clock(taskSeconds(task));
   const timer = `${running ? "⏸" : "▶"}${time ? " " + time : ""}`;
   const body = task.id === editingId
@@ -369,7 +385,7 @@ function taskRow(task, color) {
     <div class="row ${running ? "running" : ""}" data-id="${task.id}" style="--c:${color}">
       <button class="orb" data-action="complete" aria-label="Complete"></button>
       ${body}
-      <button class="timer" data-action="timer" ${running ? 'id="active-timer"' : ""} aria-label="Task timer">${timer}</button>
+      <button class="timer" data-action="timer" ${running ? `data-live="${task.id}"` : ""} aria-label="Task timer">${timer}</button>
       <button class="more" data-action="more" aria-label="More">⋯</button>
     </div>`;
 }
@@ -407,9 +423,9 @@ function tick() {
     return;
   }
   renderFocus();
-  if (activeItem()?.item) {
-    const label = `⏸ ${clock(activeSeconds())}`;
-    document.querySelectorAll('[id="active-timer"]').forEach((b) => (b.textContent = label));
+  for (const t of timers()) {
+    const label = `⏸ ${clock(timerSeconds(t))}`;
+    document.querySelectorAll(`[data-live="${t.id}"]`).forEach((b) => (b.textContent = label));
   }
 }
 
@@ -485,7 +501,7 @@ function pushTask(text, section) {
 }
 
 function completeTask(task, orb) {
-  if (state.activeTask && state.activeTask.id === task.id) stopTaskTimer();
+  stopTaskTimer(task.id);
   const finish = () => {
     task.done = true;
     task.sectionName = sectionById(task.sectionId)?.name || "";
@@ -512,7 +528,7 @@ function reopenTask(task) {
 }
 
 function deleteTask(task) {
-  if (state.activeTask && state.activeTask.id === task.id) stopTaskTimer();
+  stopTaskTimer(task.id);
   const index = state.tasks.indexOf(task);
   state.tasks.splice(index, 1);
   lastDeleted = { task, index };
@@ -552,9 +568,9 @@ function autosize(box) {
 }
 
 function taskMenu(task) {
-  const running = state.activeTask && state.activeTask.id === task.id;
+  const running = isRunning(task.id);
   const buttons = [
-    { label: running ? "Pause timer" : "Start timer", run: () => { running ? stopTaskTimer() : startTaskTimer(task); commit(); } },
+    { label: running ? "Pause timer" : "Start timer", run: () => { running ? stopTaskTimer(task.id) : startTaskTimer(task); commit(); } },
     { label: "Edit", run: () => { editingId = task.id; render(); } },
     { label: "Move to…", run: () => moveMenu(task) },
     { label: "Remind me… (Apple Reminders)", run: () => remindMe(task) },
@@ -720,7 +736,7 @@ function renderHabits() {
         <div class="habit-top">
           <button class="orb ${doneToday ? "filled" : ""}" data-action="today" aria-label="Done today"></button>
           <div class="habit-name">${escapeHtml(h.name)}</div>
-          <button class="timer" data-action="habit-timer" ${running ? 'id="active-timer"' : ""} aria-label="Habit timer">${running ? "⏸" : "▶"}${time ? " " + time : ""}</button>
+          <button class="timer" data-action="habit-timer" ${running ? `data-live="${h.id}"` : ""} aria-label="Habit timer">${running ? "⏸" : "▶"}${time ? " " + time : ""}</button>
           <button class="more" data-action="habit-more" aria-label="More">⋯</button>
         </div>
         <div class="week">${dots}<span class="habit-goal">${goal}</span></div>
@@ -886,7 +902,7 @@ function habitMenu(habit) {
     { label: "Move down", run: () => moveHabit(habit, 1) },
     { label: "Delete", danger: true, run: () => {
       const index = state.habits.indexOf(habit);
-      if (isRunning(habit.id)) stopTaskTimer();
+      stopTaskTimer(habit.id);
       state.habits.splice(index, 1);
       lastDeletedHabit = { habit, index };
       commit();
@@ -975,7 +991,7 @@ function renderRoutines() {
           <div class="routine-name">${escapeHtml(r.name)}</div>
           <div class="routine-meta"><span class="routine-due">${st.text}</span> · ${intervalLabel(r.every, r.unit)} · ${last ? `Last done ${shortDate(parseDay(last))}` : "Not done yet"}</div>
         </div>
-        <button class="timer" data-action="routine-timer" ${isRunning(r.id) ? 'id="active-timer"' : ""} aria-label="Routine timer">${isRunning(r.id) ? "⏸" : "▶"}${clock(routinePendingSeconds(r)) ? " " + clock(routinePendingSeconds(r)) : ""}</button>
+        <button class="timer" data-action="routine-timer" ${isRunning(r.id) ? `data-live="${r.id}"` : ""} aria-label="Routine timer">${isRunning(r.id) ? "⏸" : "▶"}${clock(routinePendingSeconds(r)) ? " " + clock(routinePendingSeconds(r)) : ""}</button>
         <button class="more" data-action="routine-more" aria-label="More">⋯</button>
       </div>`;
   }).join("");
@@ -1018,7 +1034,7 @@ function addRoutine(raw) {
 
 function markRoutineDone(r, key = dayKey()) {
   if (r.history.includes(key)) return toast("Already logged for that day");
-  if (isRunning(r.id)) stopTaskTimer();
+  stopTaskTimer(r.id);
   const spent = r.pending || 0;
   r.history.push(key);
   r.spent ||= {};
@@ -1070,7 +1086,7 @@ function routineMenu(r) {
     ]) },
     { label: "Delete", danger: true, run: () => {
       const index = state.routines.indexOf(r);
-      if (isRunning(r.id)) stopTaskTimer();
+      stopTaskTimer(r.id);
       state.routines.splice(index, 1);
       lastDeletedRoutine = { r, index };
       commit();
@@ -1229,7 +1245,7 @@ function toggleStep(goal, step) {
   step.doneAt = step.done ? Date.now() : null;
   for (const task of state.tasks) {
     if (task.link?.stepId !== step.id || task.done === step.done) continue;
-    if (isRunning(task.id)) stopTaskTimer();
+    stopTaskTimer(task.id);
     task.done = step.done;
     task.completedAt = step.done ? Date.now() : null;
     task.sectionName = step.done ? sectionById(task.sectionId)?.name || "" : undefined;
@@ -1633,7 +1649,7 @@ function renderToday() {
           <div class="row-text">${x.html}</div>
           ${x.sub ? `<div class="today-sub">${x.sub}</div>` : ""}
         </div>
-        ${x.kind === "goal" ? `<button class="timer" data-today="open" aria-label="Open goal">›</button>` : `<button class="timer" data-today="timer" ${running ? 'id="active-timer"' : ""} aria-label="Timer">${running ? "⏸" : "▶"}${time ? " " + time : ""}</button>`}
+        ${x.kind === "goal" ? `<button class="timer" data-today="open" aria-label="Open goal">›</button>` : `<button class="timer" data-today="timer" ${running ? `data-live="${x.item.id}"` : ""} aria-label="Timer">${running ? "⏸" : "▶"}${time ? " " + time : ""}</button>`}
       </div>`;
     }).join("")}`).join("");
 }
@@ -1702,7 +1718,7 @@ function exportMarkdown() {
 }
 
 function backup() {
-  stopTaskTimer();
+  flushTimers();
   save();
   shareFile(`focus-backup-${dayKey()}.json`, JSON.stringify(state, null, 2), "application/json");
 }
@@ -1738,6 +1754,8 @@ function restore() {
       state.habits ||= [];
       state.routines ||= [];
       state.goals ||= [];
+      state.activeTimers ||= state.activeTask ? [state.activeTask] : [];
+      delete state.activeTask;
       rollover();
       commit();
       toast("Backup restored");
@@ -2019,7 +2037,7 @@ $("task-list").addEventListener("click", (event) => {
   if (!task) return;
   if (action === "complete") completeTask(task, event.target.closest(".orb"));
   if (action === "timer") {
-    state.activeTask && state.activeTask.id === task.id ? stopTaskTimer() : startTaskTimer(task);
+    isRunning(task.id) ? stopTaskTimer(task.id) : startTaskTimer(task);
     commit();
   }
   if (action === "more") taskMenu(task);

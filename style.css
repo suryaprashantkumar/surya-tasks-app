@@ -480,7 +480,10 @@ body.calm * { box-shadow: none !important; text-shadow: none !important; filter:
 .chev-right { color: var(--soft); margin-left: 2px; }
 .app-header .menu-button { position: static; display: grid; place-items: center; height: 32px; min-width: 32px; padding: 0 4px; }
 .focus-card { padding: 30px 16px; }
-.focus-time { font-size: 40px; white-space: nowrap; }
+.focus-time { font-size: clamp(30px, 9vw, 40px); white-space: nowrap; }
+.focus-row { gap: 14px; }
+.focus-time.long { font-size: clamp(24px, 6.6vw, 34px); }
+.focus-button { flex-shrink: 0; }
 .focus-icon { font-size: 38px; }
 #today-input {
   width: 100%; font: inherit; font-size: 16px; padding: 11px 14px;
